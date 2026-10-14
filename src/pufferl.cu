@@ -1690,27 +1690,32 @@ void puf_find_latest_checkpoint(const char* dir,
     closedir(dp);
 }
 
+const char* puf_latest_checkpoint(Ini* ini, const char* env_name,
+        char* out, size_t out_size) {
+    char root[2048];
+    snprintf(root, sizeof(root), "%s/%s",
+        puf_ini_get_str(ini, "base", "checkpoint_dir"), env_name);
+    out[0] = 0;
+    time_t best_time = 0;
+    puf_find_latest_checkpoint(root, out, out_size, &best_time);
+    if (!out[0]) {
+        fprintf(stderr, "no .bin checkpoints found under %s\n", root);
+        exit(1);
+    }
+    return out;
+}
+
 const char* puf_checkpoint_path_key(Ini* ini, const char* key,
         char* out, size_t out_size) {
     const char* load_path = puf_ini_get_str(ini, "base", key);
     if (!load_path || strcmp(load_path, "None") == 0) {
         return NULL;
     }
-
     if (strcmp(load_path, "latest") != 0) {
         return load_path;
     }
-
-    char root[2048];
-    snprintf(root, sizeof(root), "%s/%s",
-        puf_ini_get_str(ini, "base", "checkpoint_dir"),
-        puf_ini_get_str(ini, "base", "env_name"));
-
-    out[0] = 0;
-    time_t best_time = 0;
-    puf_find_latest_checkpoint(root, out, out_size, &best_time);
-    assert(out[0] && "no .bin checkpoints found");
-    return out;
+    return puf_latest_checkpoint(ini,
+        puf_ini_get_str(ini, "base", "env_name"), out, out_size);
 }
 
 void puf_save_weights(PuffeRL* p, const char* path) {
@@ -1734,6 +1739,15 @@ void puf_load_weights_into(Float dst, Prec params,
     int64_t nbytes = numel(dst.shape) * sizeof(float);
     FILE* fp = fopen(path, "rb");
     assert(fp && "failed to open weights for reading");
+    assert(fseek(fp, 0, SEEK_END) == 0);
+    long file_bytes = ftell(fp);
+    if (file_bytes != (long)nbytes) {
+        fprintf(stderr,
+            "checkpoint %s is %ld bytes, this policy is %ld bytes\n",
+            path, file_bytes, (long)nbytes);
+    }
+    assert(file_bytes == (long)nbytes && "checkpoint size does not match policy");
+    rewind(fp);
     char* buf = (char*)malloc(nbytes);
     size_t nread = fread(buf, 1, nbytes, fp);
     fclose(fp);
@@ -3027,6 +3041,16 @@ TrainResult run_train(Ini* ini, TrainContext* ctx) {
     }
 
     PuffeRL* pufferl = create_pufferl(ini, ctx);
+    char load_buf[4096];
+    const char* load_path = puf_checkpoint_path_key(ini, "load_model_path",
+        load_buf, sizeof(load_buf));
+    if (load_path) {
+        pufferl_load_policy(pufferl, 0, load_path);
+        if (ctx->artifact_owner) {
+            printf("loaded %s\n", load_path);
+            fflush(stdout);
+        }
+    }
     Selfplay selfplay = {0};
     if (use_selfplay) {
         char initial_checkpoint[4096];
@@ -3338,20 +3362,31 @@ TrainResult run_train(Ini* ini, TrainContext* ctx) {
     } else if (pool_eval && ctx->artifact_owner) {
         puf_ini_put(ini, "base.load_model_path", final_checkpoint);
         TrainContext eval_ctx = {.world_size = 1, .artifact_owner = 1};
+        // One PuffeRL for the whole pool. close_pufferl frees nothing, so a
+        // trainer per opponent leaks until cudaMalloc fails.
+        PuffeRL* ep = NULL;
         int n_opp = 0;
         float sum = 0;
         for (int i = 0; i < selfplay.pool_size && n_opp < max_opp; i++) {
             if (strcmp(selfplay.pool[i], final_checkpoint) == 0) {
                 continue;
             }
-            puf_ini_put(ini, "base.load_enemy_model_path", selfplay.pool[i]);
-            PuffeRL* ep = eval_make(ini, &eval_ctx, EVAL_MATCH, 0);
-            EvalResult r = eval_loop(ini, ep, EVAL_MATCH, 0, 0, pool_games, NULL, 0);
-            close_pufferl(ep);
+            if (!ep) {
+                puf_ini_put(ini, "base.load_enemy_model_path", selfplay.pool[i]);
+                ep = eval_make(ini, &eval_ctx, EVAL_MATCH, 0);
+            } else {
+                pufferl_load_policy(ep, 1, selfplay.pool[i]);
+            }
+            env_restart(ep);
+            EvalResult r = eval_loop(ini, ep, EVAL_MATCH, 0, 0, pool_games,
+                NULL, 0);
             sum += r.score;
             n_opp++;
             printf("selfplay_eval vs %s games=%d score=%.4f draw=%.4f\n",
                 selfplay.pool[i], r.games, r.score, r.draw);
+        }
+        if (ep) {
+            close_pufferl(ep);
         }
         if (n_opp) {
             result.score = result.scores[0] = sum / n_opp;
@@ -3504,13 +3539,51 @@ TrainResult launch_train(Ini* ini) {
 }
 
 #ifdef PUFFERLIB_BUILD_MAIN
+static int puf_cli_positional(const char* arg) {
+    return arg[0] && arg[0] != '-' && strchr(arg, '=') == NULL;
+}
+
+static int puf_cli_model_token(const char* arg) {
+    return strcmp(arg, "latest") == 0 || strchr(arg, '/') != NULL
+        || strstr(arg, ".bin") != NULL;
+}
+
+static void puf_cli_usage(const char* argv0) {
+    fprintf(stderr,
+        "usage: %s train|eval [latest|MODEL.bin|ENV latest] [--headless] [--section.key=value ...]\n"
+        "       %s match|sweep [--headless] [--section.key=value ...]\n",
+        argv0, argv0);
+}
+
+// Compiled env is what trains. ENV latest loads checkpoints/<dir>/ENV.
+static void puf_cli_apply_load(Ini* ini, const char* load_env, const char* load_token) {
+    const char* configured = puf_ini_get_str(ini, "base", "load_model_path");
+    int want_latest = load_token && strcmp(load_token, "latest") == 0;
+    if (!load_token && strcmp(configured, "latest") == 0) {
+        want_latest = 1;
+    }
+    if (want_latest) {
+        char resolved[4096];
+        const char* env = load_env ? load_env
+            : puf_ini_get_str(ini, "base", "env_name");
+        const char* path = puf_latest_checkpoint(ini, env, resolved, sizeof(resolved));
+        puf_ini_put(ini, "base.load_model_path", path);
+        return;
+    }
+    if (load_token) {
+        if (access(load_token, R_OK) != 0) {
+            fprintf(stderr, "cannot read checkpoint %s\n", load_token);
+            exit(1);
+        }
+        puf_ini_put(ini, "base.load_model_path", load_token);
+    }
+}
+
 int main(int argc, char** argv) {
     setbuf(stdout, NULL);
     setbuf(stderr, NULL);
     if (argc < 2) {
-        fprintf(stderr,
-            "usage: %s train|eval|match|sweep [latest|MODEL.bin] [--headless] [--section.key=value ...]\n",
-            argv[0]);
+        puf_cli_usage(argv[0]);
         exit(1);
     }
     const char* mode = argv[1];
@@ -3521,10 +3594,21 @@ int main(int argc, char** argv) {
             && "no CUDA devices available");
     }
     int argi = 2;
-    const char* model = NULL;
-    if (strcmp(mode, "eval") == 0 && argi < argc && argv[argi][0] &&
-            argv[argi][0] != '-' && strchr(argv[argi], '=') == NULL) {
-        model = argv[argi++];
+    const char* load_env = NULL;
+    const char* load_token = NULL;
+    int takes_load = strcmp(mode, "train") == 0 || strcmp(mode, "eval") == 0;
+    if (takes_load && argi < argc && puf_cli_positional(argv[argi])) {
+        if (puf_cli_model_token(argv[argi])) {
+            load_token = argv[argi++];
+        } else {
+            load_env = argv[argi++];
+            if (argi >= argc || strcmp(argv[argi], "latest") != 0) {
+                fprintf(stderr, "expected 'latest' after '%s'\n", load_env);
+                puf_cli_usage(argv[0]);
+                exit(1);
+            }
+            load_token = argv[argi++];
+        }
     }
     int headless = 0;
     char* ini_argv[argc > 0 ? (size_t)argc : 1];
@@ -3538,8 +3622,8 @@ int main(int argc, char** argv) {
     }
     Ini ini = {0};
     puf_ini_load_env(&ini, PUFFER_ENV_NAME, ini_argc, ini_argv);
-    if (model) {
-        puf_ini_put(&ini, "base.load_model_path", model);
+    if (takes_load) {
+        puf_cli_apply_load(&ini, load_env, load_token);
     }
     TrainContext ctx = {.world_size = 1, .artifact_owner = 1};
     int render = !headless;

@@ -4,12 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
+#include "basics/math_utils.h"
 
 #pragma region constants
-
-#ifndef M_PIf
-#define M_PIf (float)M_PI
-#endif
 
 #ifndef REFEREES_ENABLED
 #define REFEREES_ENABLED 1
@@ -60,7 +57,7 @@
 #define RED_CARD_PROBABILITY 0
 #define FOUL_CYCLES 5
 #define TEAM_L_DIRECTION 0
-#define TEAM_R_DIRECTION M_PIf
+#define TEAM_R_DIRECTION MY_PIf
 
 #define PITCH_LENGTH 105.0f
 #define PITCH_WIDTH 68.0f

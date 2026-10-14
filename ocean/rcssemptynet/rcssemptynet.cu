@@ -179,7 +179,7 @@ __device__ static void gpu_place_player(Env* env, int player_index, float ball_x
     float rad = 3.0f + d * (40.0f - 3.0f);
     float p_x = ball_x, p_y = ball_y;
     for (int attempt = 0; attempt < 24; attempt++) {
-        float ang = drand(&env->stadium.seed, -M_PIf, M_PIf);
+        float ang = drand(&env->stadium.seed, -MY_PIf, MY_PIf);
         p_x = ball_x + rad * cosf(ang);
         p_y = ball_y + rad * sinf(ang);
         if (p_x >= xmin && p_x <= xmax && fabsf(p_y) <= ymax)
@@ -189,7 +189,7 @@ __device__ static void gpu_place_player(Env* env, int player_index, float ball_x
             p_y = fminf(ymax, fmaxf(-ymax, p_y));
         }
     }
-    float body_ang = atan2f(ball_y - p_y, ball_x - p_x) * (180.0f / M_PIf);
+    float body_ang = atan2f(ball_y - p_y, ball_x - p_x) * (180.0f / MY_PIf);
     body_ang = normalize_angle_deg(body_ang + drand(&env->stadium.seed, -25.0f, 25.0f));
     stadium_movePlayer(&env->stadium, player_index, p_x, p_y, body_ang, 0, 0);
 }

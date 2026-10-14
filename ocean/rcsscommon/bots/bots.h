@@ -27,7 +27,7 @@ static inline float body_relative_deg(const Stadium *stadium, int player_index, 
 }
 
 static float command_power(float difficulty, float max_power) {
-    float base_power = max_power / 4.0f;
+    float base_power = max_power / 3.0f;
     return base_power + difficulty * (max_power - base_power);
 }
 
@@ -99,19 +99,73 @@ static bool teammate_goalie_has_ball(const Stadium *stadium, int player_index, i
         && stadium->players.side[catcher_index] == stadium->players.side[player_index];
 }
 
-static void bot_step(Stadium *stadium, int player_index, int bot_policy, float difficulty, int catcher_at_start) {
-    if (bot_policy == BOT_CHASE_AND_SHOOT) {
-        if (stadium->players.goalie[player_index]) {
-            protect_goal(stadium, player_index, difficulty);
-            return;
-        }
-        else {
-            if (teammate_goalie_has_ball(stadium, player_index, catcher_at_start)
-                || teammate_goalie_has_ball(stadium, player_index, stadium->ball_catcher_index))
-                return;
-            chase_and_shoot(stadium, player_index, difficulty);
-        }
+static bool restart_for_side(const Stadium *stadium, Side side) {
+    if (stadium->playmode_side != side)
+        return false;
+    PlayMode mode = stadium->playmode;
+    return mode == PM_KickOff
+        || mode == PM_KickIn
+        || mode == PM_FreeKick
+        || mode == PM_CornerKick
+        || mode == PM_IndFreeKick
+        || mode == PM_GoalKick;
+}
+
+static void bot_step(Stadium *stadium, int player_index, int bot_policy, float difficulty,
+    int catcher_at_start, int first_agent, int one_past_last_agent) {
+    if (bot_policy != BOT_CHASE_AND_SHOOT)
+        return;
+    if (stadium->players.goalie[player_index]) {
+        protect_goal(stadium, player_index, difficulty);
+        return;
     }
+    if (teammate_goalie_has_ball(stadium, player_index, catcher_at_start)
+        || teammate_goalie_has_ball(stadium, player_index, stadium->ball_catcher_index))
+        return;
+    // Same player dashing into the ball again is a free-kick fault.
+    if (stadium->free_kick_ref_kick_taken
+        && stadium->free_kick_ref_kick_taker_index == player_index)
+        return;
+
+    Side side = stadium->players.side[player_index];
+    if (restart_for_side(stadium, side)) {
+        float ox = ((int)stadium->playmode & 2) ? 5.0f : -5.0f;
+        float oy = ((int)stadium->playmode & 1) ? 5.0f : -5.0f;
+        float spot_x = clamp(stadium->ball_pos_x + ox, -51.0f, 51.0f);
+        float spot_y = clamp(stadium->ball_pos_y + oy, -32.0f, 32.0f);
+
+        int closest = -1;
+        float closest_dist = 1.0e30f;
+        for (int i = 0; i < NUM_PLAYERS; i++) {
+            if (!stadium->players.enable[i] || stadium->players.goalie[i])
+                continue;
+            if (stadium->players.side[i] != side)
+                continue;
+            if (i >= first_agent && i < one_past_last_agent)
+                continue;
+            float dist = distance(stadium->players.pos_x[i], stadium->players.pos_y[i],
+                stadium->ball_pos_x, stadium->ball_pos_y);
+            if (dist < closest_dist) {
+                closest_dist = dist;
+                closest = i;
+            }
+        }
+
+        if (player_index == closest && !stadium->free_kick_ref_kick_taken) {
+            if (ballKickable(stadium, player_index))
+                kick_toward(stadium, player_index, spot_x, spot_y, 60.0f);
+            else
+                dash_toward(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y,
+                    command_power(difficulty, MAX_DASH_POWER));
+        }
+        else if (distance(stadium->players.pos_x[player_index],
+            stadium->players.pos_y[player_index], spot_x, spot_y) > 1.0f)
+            dash_toward(stadium, player_index, spot_x, spot_y,
+                command_power(difficulty, MAX_DASH_POWER));
+        return;
+    }
+
+    chase_and_shoot(stadium, player_index, difficulty);
 }
 
 static bool is_controlled_by_agent(int player_index, int first_agent, int one_past_last_agent) {
@@ -132,7 +186,8 @@ static void apply_actions_for_bots(Stadium *stadium, int bot_policy, int num_age
             continue;
         if (!stadium->players.goalie[player_index])
             continue;
-        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start);
+        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start,
+            first_agent, one_past_last_agent);
     }
 
     // other bots try to chase and shoot if goalies did not catch the ball
@@ -141,7 +196,8 @@ static void apply_actions_for_bots(Stadium *stadium, int bot_policy, int num_age
             continue;
         if (stadium->players.goalie[player_index])
             continue;
-        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start);
+        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start,
+            first_agent, one_past_last_agent);
     }
 }
 

@@ -30,6 +30,7 @@ typedef float obs_t;
 #include <string.h>
 #include "pufferenv.h"
 #include "rl_utils/curriculum.h"
+#include "rl_utils/task.h"
 #include "rl_utils/rl_types.h"
 #include "rl_utils/env_utils.h"
 #include "rl_utils/obs_utils.h"
@@ -67,86 +68,68 @@ static inline void puf_set_bot_policy(Env* env, int bot_policy) {
     env->bot_policy = bot_policy;
 }
 
-PUF_FN void compute_observations_and_action_mask(Stadium *stadium, Agent *agents, int num_agents, int agent_to_player_index_offset,
-    int current_tick, int max_ticks) {
+PUF_FN void compute_observations_and_action_mask(Stadium *stadium, Agent *agents, int num_agents,
+    int agent_to_player_index_offset, int end_time) {
     for (int a = 0; a < num_agents; a++) {
         float *obs = agents[a].observations;
         int obs_idx = 0;
-        pack_stadium_time_obs(stadium, max_ticks, obs, &obs_idx);
+        pack_stadium_time_obs(stadium, end_time, obs, &obs_idx);
         pack_observations_common(stadium, a + agent_to_player_index_offset, obs, &obs_idx);
         compute_action_mask(stadium, a + agent_to_player_index_offset, agents[a].action_mask);
     }
 }
 
-void update_difficulty(Curriculum *curriculum, Stadium *stadium, CommonEpisodeSettings *episode_settings) {
-    float new_result = is_winner(stadium, (Side)episode_settings->primary_side);
-    curriculum_update_difficulty(curriculum, new_result);
-    // if (!env->episode_settings.early_terminal) {
-    //     update_max_ticks(env);
-    // }
-}
-
-
 void puf_reset(RcssEmptyNet* env) {
     memset(&env->episode_stats, 0, sizeof(CommonEpisodeStats));
     stadium_reset(&env->stadium);
-    
-    curriculum_setup_field1(&env->stadium, env->curriculum.difficulty, 
-        (Side)env->episode_settings.primary_side, NUM_PLAYERS, env->num_agents, 
+    env->episode_settings.task_id = sample_task(&env->curriculum, &env->stadium.seed);
+    setup_field_for_task(&env->stadium, &env->curriculum.tasks[env->episode_settings.task_id],
+        (Side)env->episode_settings.primary_side, NUM_PLAYERS, env->num_agents,
         env->agent_to_player_index_offset);
-
-    compute_observations_and_action_mask(&env->stadium, env->agents, env->num_agents, 
-        env->agent_to_player_index_offset, 
-        env->episode_stats.tick, env->episode_settings.max_ticks);
+    int end_time = env->curriculum.tasks[env->episode_settings.task_id].end_time;
+    compute_observations_and_action_mask(&env->stadium, env->agents, env->num_agents,
+        env->agent_to_player_index_offset, end_time);
 }
 
 void end_episode(RcssEmptyNet* env) {
-    set_episode_stats(&env->episode_stats, env->agents, env->num_agents);
-    add_common_agents_logs(&env->stadium, &env->episode_stats, 
+    add_common_agents_logs(&env->stadium, &env->episode_stats,
         &env->episode_settings, &env->log.common_log);
-    add_curriculum_log(&env->curriculum, &env->log.curriculum_log);
+    update_curriculum_log(&env->curriculum, &env->log.curriculum_log,
+        env->episode_settings.task_id, env->episode_stats.tick);
     env->log.n += 1;
-    update_difficulty(&env->curriculum, &env->stadium, &env->episode_settings);
+    float result = episode_success(&env->stadium, &env->episode_settings);
+    curriculum_update(&env->curriculum, env->episode_settings.task_id, result);
     puf_reset(env);
 }
 
 void puf_step(RcssEmptyNet* env) {
+    Task *current_task = &env->curriculum.tasks[env->episode_settings.task_id]; 
     increment_ticks(&env->episode_stats, env->num_agents);
-    apply_actions_for_agents(&env->stadium, env->agents, 
+    apply_actions_for_agents(&env->stadium, env->agents,
         env->num_agents, env->agent_to_player_index_offset);
     apply_actions_for_bots(&env->stadium, env->bot_policy,
-        env->num_agents, env->agent_to_player_index_offset, 
-        env->curriculum.difficulty);
+        env->num_agents, env->agent_to_player_index_offset,
+        current_task->difficulty);
 
-    PlayMode previous_playmode = env->stadium.playmode;
-    float previous_ball_x = env->stadium.ball_pos_x;
-    float previous_ball_y = env->stadium.ball_pos_y;
-
+    Stadium previous = env->stadium;
     stadium_step(&env->stadium);
 
-    float team_left_reward, team_right_reward;
-    int terminal;
-    calculate_rewards_and_terminals(&env->episode_settings, &env->stadium,
-        &env->episode_stats, previous_playmode, previous_ball_x, previous_ball_y, 
-        &team_left_reward, &team_right_reward, &terminal);
-
-    // set reward and terminals
+    AgentReward outcome = calculate_rewards_and_terminals(
+        &env->episode_settings, current_task, &previous, &env->stadium,
+        &env->episode_stats, env->num_agents,
+        env->agent_to_player_index_offset);
     for (int a = 0; a < env->num_agents; a++) {
-        if (env->stadium.players.side[a + env->agent_to_player_index_offset] == LEFT)
-            env->agents[a].rewards[0] = team_left_reward;
-        else
-            env->agents[a].rewards[0] = team_right_reward;
-        
-        env->agents[a].terminals[0] = terminal;
+        env->agents[a].rewards[0] = outcome.reward[a];
+        env->agents[a].terminals[0] = outcome.terminal;
+        env->episode_stats.agents_return[a] += outcome.reward[a];
     }
 
-    if (terminal) {
+    if (outcome.terminal) {
         end_episode(env);
-    } 
-    else {
-        compute_observations_and_action_mask(&env->stadium, env->agents, env->num_agents, 
-            env->agent_to_player_index_offset, 
-            env->episode_stats.tick, env->episode_settings.max_ticks);
+    } else {
+        compute_observations_and_action_mask(&env->stadium, env->agents,
+            env->num_agents, env->agent_to_player_index_offset,
+            current_task->end_time);
     }
 }
 
@@ -165,8 +148,8 @@ void puf_close(RcssEmptyNet* env) {
 }
 
 void puf_log(Log* log, Dict* out) {
-    curriculum_log(&log->curriculum_log, out);
-    common_log(&log->common_log, out);
+    submit_curriculum_log(&log->curriculum_log, out);
+    submit_common_log(&log->common_log, out);
     dict_set(out, "n", log->n);
 }
 

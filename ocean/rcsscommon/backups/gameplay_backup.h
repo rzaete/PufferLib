@@ -9,8 +9,8 @@
 #include <string.h>
 #include "stadium_backup.h"
 
-const float TWO_PIF = 2.0f * M_PIf;
-const float DEG2RAD_COEF = (M_PIf/180.0f);
+const float TWO_PIF = 2.0f * MY_PIf;
+const float DEG2RAD_COEF = (MY_PIf/180.0f);
 
 void kickTaken(MyStadiumV2 *stadium, int kicker_index, const MyPVector *accel);
 void tackleTaken(MyStadiumV2 *stadium, int tackler_index, const MyPVector *accel, const bool foul);
@@ -93,9 +93,9 @@ static inline float brand(unsigned int *seed, float prob) {
 static inline float normalize_angle(float ang) {
     if (fabsf(ang) > TWO_PIF)
         ang = fmodf(ang, TWO_PIF);
-    if (ang < -M_PIf)
+    if (ang < -MY_PIf)
         ang += TWO_PIF;
-    if (ang > M_PIf)
+    if (ang > MY_PIf)
         ang -= TWO_PIF;
     return ang;
 }
@@ -486,19 +486,19 @@ void kick(MyStadiumV2 *stadium, int player_index, double power, double dir) {
     MyPVector rpos = {stadium->ball.pos.x - player->pos.x, stadium->ball.pos.y - player->pos.y};
     float dist_ball = r(&rpos) - player->player_type.player_size - BALL_SIZE;
     float eff_power = power * player->player_type.kick_power_rate * 
-        (1.0f - 0.25f * dir_diff / M_PIf - 0.25f * dist_ball / player->player_type.kickable_margin);
+        (1.0f - 0.25f * dir_diff / MY_PIf - 0.25f * dist_ball / player->player_type.kickable_margin);
     MyPVector accel;
     from_polar(eff_power, dir + player->angle_body_committed, &accel);
 
     // [0.5, 1.0]
-    float pos_rate = 0.5f + 0.25f * (dir_diff / M_PIf + dist_ball / player->player_type.kickable_margin);
+    float pos_rate = 0.5f + 0.25f * (dir_diff / MY_PIf + dist_ball / player->player_type.kickable_margin);
     // [0.5, 1.0]
     float speed_rate = 0.5f + 0.5f * (r(&stadium->ball.vel) / (BALL_SPEED_MAX * BALL_DECAY));
     // [0, 2*kick_rand]
     float max_rand = player->kick_rand * (power / MAX_POWER) * (pos_rate + speed_rate);
     MyPVector kick_noise;
     from_polar(drand(stadium->seed, 0.0f, max_rand), 
-        drand(stadium->seed, -M_PIf, M_PIf), &kick_noise);
+        drand(stadium->seed, -MY_PIf, MY_PIf), &kick_noise);
     accel.x += kick_noise.x;
     accel.y += kick_noise.y;
     kickTaken(stadium, player_index, &accel);
@@ -583,8 +583,8 @@ void tackle(MyStadiumV2 *stadium, int player_index, double power_or_angle, bool 
             // new tackle model based on the Thomas Gabel's proposal
             float angle = NormalizeMoment( power_or_angle );
             float eff_power = (MAX_BACK_TACKLE_POWER + ((MAX_TACKLE_POWER - MAX_BACK_TACKLE_POWER) * 
-                ( 1.0f - ( fabsf( angle ) / M_PIf )))) * TACKLE_POWER_RATE;
-            eff_power *= 1.0f - 0.5f * (fabsf(th(&player_2_ball)) / M_PIf);
+                ( 1.0f - ( fabsf( angle ) / MY_PIf )))) * TACKLE_POWER_RATE;
+            eff_power *= 1.0f - 0.5f * (fabsf(th(&player_2_ball)) / MY_PIf);
             from_polar(eff_power, angle + player->angle_body_committed, &accel);
 
             // akiyama 2008-01-30
@@ -598,7 +598,7 @@ void tackle(MyStadiumV2 *stadium, int player_index, double power_or_angle, bool 
             float max_rand = player->kick_rand * TACKLE_RAND_FACTOR * power_rate * (pos_rate + speed_rate);
             MyPVector tackle_noise;
             from_polar(drand(stadium->seed, 0.0f, max_rand), 
-                drand(stadium->seed, -M_PIf, M_PIf ), &tackle_noise);
+                drand(stadium->seed, -MY_PIf, MY_PIf ), &tackle_noise);
             accel.x += tackle_noise.x;
             accel.y += tackle_noise.y;
             tackleTaken(stadium, player_index, &accel, foul);
@@ -620,7 +620,7 @@ void tackle(MyStadiumV2 *stadium, int player_index, double power_or_angle, bool 
 
 void noise(float randp, MyPVector *vel, unsigned int *seed, MyPVector *out) {
     float maxrnd = randp * r(vel);
-    from_polar(drand(seed, 0.0f, maxrnd), drand(seed, -M_PIf, M_PIf), out);
+    from_polar(drand(seed, 0.0f, maxrnd), drand(seed, -MY_PIf, MY_PIf), out);
 }
 
 void nearestPost(const MyPVector* pos, const float size, MyPVector* center, float* radius) {
@@ -1029,7 +1029,7 @@ void ref_checkFoul(MyStadiumV2 *stadium, int tackler_index, const bool foul,
             continue;
 
         float body_diff = fabsf(normalize_angle(p->angle_body_committed - ball_angle));
-        if (body_diff > M_PIf * 0.5f)
+        if (body_diff > MY_PIf * 0.5f)
             continue;
 
         if (foul) {
@@ -1110,7 +1110,7 @@ void ref_clearPlayersFromBall(MyStadiumV2 *stadium, const Side side) {
                     if (ball_at_corner && fabsf(new_pos.x) > PITCH_LENGTH * 0.5f && fabsf(new_pos.y) > PITCH_WIDTH * 0.5f) {
                         new_pos.x -= stadium->ball.pos.x;
                         new_pos.y -= stadium->ball.pos.y;
-                        rotate(&new_pos, M_PIf);
+                        rotate(&new_pos, MY_PIf);
                         new_pos.x += stadium->ball.pos.x;
                         new_pos.y += stadium->ball.pos.y;
                     }
@@ -1142,7 +1142,7 @@ void ref_clearPlayersFromBall(MyStadiumV2 *stadium, const Side side) {
                     if (fabsf(new_pos.x) > max_x || fabsf(new_pos.y) > max_y) {
                         new_pos.x -= stadium->ball.pos.x;
                         new_pos.y -= stadium->ball.pos.y;
-                        rotate(&new_pos, M_PIf);
+                        rotate(&new_pos, MY_PIf);
                         new_pos.x += stadium->ball.pos.x;
                         new_pos.y += stadium->ball.pos.y;
                     }
@@ -3689,7 +3689,7 @@ void inc(MyPVector *pos, MyPVector *vel, MyPVector *accel, float max_speed, floa
         // from the post
         MyPVector diff = pos_to_post;
         if ( diff.x == 0.0f && diff.y == 0.0f )
-            from_polar(post_radius, drand(seed, -M_PIf, +M_PIf), &diff);
+            from_polar(post_radius, drand(seed, -MY_PIf, +MY_PIf), &diff);
         else
             normalize(&diff, post_radius);
 
@@ -3816,8 +3816,8 @@ void calcCollisionPos(MyPVector *a_pos, MyPVector *b_pos, float a_size, float b_
     if (a_pos == b_pos || (r(&mid2a) < EPS && r(&mid2b) < EPS)) {
         // if the two objects are directly on top on one and other
         // then they will be separated at a random angle
-        double a_ang = drand(seed, -M_PIf, M_PIf);
-        double b_ang = normalize_angle(a_ang + M_PIf);
+        double a_ang = drand(seed, -MY_PIf, MY_PIf);
+        double b_ang = normalize_angle(a_ang + MY_PIf);
         from_polar(add_eps((a_size + b_size) / 2.0f), a_ang, &mid2a);
         from_polar(add_eps((a_size + b_size) / 2.0f), b_ang, &mid2b);
     }
@@ -3860,7 +3860,7 @@ void calcBallCollisionPos(MyPlayerV2 *player, MyBall *ball, PlayMode playmode, u
 
     MyPVector b2p;
     if ( ball->pos.x == player->pos.x && ball->pos.y == player->pos.y ) {
-        double p_ang = drand(seed, -M_PIf, M_PIf);
+        double p_ang = drand(seed, -MY_PIf, MY_PIf);
         from_polar(add_eps(ball->size + player->size), p_ang, &b2p);
     }
     else {

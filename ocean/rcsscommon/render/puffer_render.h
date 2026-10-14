@@ -7,6 +7,7 @@ typedef float obs_t;
 #include "rcss_engine/stadium.h"
 #include "rcss_render.h"
 #include "rl_utils/rl_types.h"
+#include "rl_utils/task.h"
 #include "table.h"
 
 #define RCSS_INSPECT_MIN_W 320
@@ -167,11 +168,11 @@ static void inspect_fill_episode_stats_section(InfoSection *sec, Stadium *stadiu
     info_kv(sec, "episode_timeout", "%d", episode_stats->episode_timeout);
 }
 
-static void inspect_fill_episode_settings_section(InfoSection *sec, const CommonEpisodeSettings *episode_settings) {
+static void inspect_fill_episode_settings_section(InfoSection *sec,
+    const CommonEpisodeSettings *episode_settings) {
     info_section(sec, "episode_settings", RCSS_LEFT);
     info_kv(sec, "primary_side", "%s", inspect_side((Side)episode_settings->primary_side));
-    info_kv(sec, "max_ticks", "%d", episode_settings->max_ticks);
-    info_kv(sec, "early_terminal", "%d", episode_settings->early_terminal);
+    info_kv(sec, "task", "%s", task_name(episode_settings->task_id));
 }
 
 static void inspect_fill_common_log_section(InfoSection *sec, const CommonLog *common_log, float log_n) {
@@ -188,19 +189,39 @@ static void inspect_fill_common_log_section(InfoSection *sec, const CommonLog *c
     info_kv(sec, "n", "%.4f", log_n);
 }
 
-static void inspect_fill_curriculum_log_section(InfoSection *sec, const CurriculumLog *curriculum_log) {
+static void inspect_fill_curriculum_log_section(InfoSection *sec,
+    const CurriculumLog *curriculum_log, float log_n) {
+    float scale = log_n > 0.0f ? 1.0f / log_n : 0.0f;
     info_section(sec, "curriculum_log", RCSS_LEFT);
-    info_kv(sec, "difficulty", "%.4f", curriculum_log->difficulty);
-    info_kv(sec, "success_rate", "%.4f", curriculum_log->success_rate);
+    float total_steps = 0.0f;
+    for (int i = 0; i < NUM_TASKS; i++) {
+        total_steps += curriculum_log->steps[i];
+    }
+    info_kv(sec, "progress", "%.4f", curriculum_log->progress * scale);
+    for (int i = 0; i < NUM_TASKS; i++) {
+        float step_percent = 0.0f;
+        if (total_steps > 0.0f)
+            step_percent = 100.0f * curriculum_log->steps[i] / total_steps;
+        info_kv(sec, task_name(i), "p %.2f  d %.2f  s %.2f  steps %.0f%%",
+            curriculum_log->probability[i] * scale,
+            curriculum_log->difficulty[i] * scale,
+            curriculum_log->success_rate[i] * scale,
+            step_percent);
+    }
 }
 
 static void inspect_fill_curriculum_section(InfoSection *sec, const Curriculum *cr) {
     info_section(sec, "curriculum", RCSS_LEFT);
-    info_kv(sec, "difficulty", "%.4f", cr->difficulty);
-    info_kv(sec, "success_rate", "%.4f", cr->success_rate);
+    info_kv(sec, "primary", "%s", task_name(cr->primary_task_id));
+    info_kv(sec, "progress", "%.4f", cr->progress);
     info_kv(sec, "success_update_rate", "%.4f", cr->success_update_rate);
     info_kv(sec, "target_success_rate", "%.4f", cr->target_success_rate);
     info_kv(sec, "difficulty_rate", "%.4f", cr->difficulty_rate);
+    for (int i = 0; i < NUM_TASKS; i++) {
+        info_kv(sec, task_name(i), "p %.2f  d %.2f  s %.2f",
+            cr->tasks[i].probability, cr->tasks[i].difficulty,
+            cr->tasks[i].success_rate);
+    }
 }
 
 #endif // PUFFER_RENDER_H

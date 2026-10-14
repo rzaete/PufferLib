@@ -1,19 +1,16 @@
 #ifndef MATH_UTILS_H
 #define MATH_UTILS_H
 
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-
 #include <stdlib.h>
 #include <stdbool.h>
 #include <math.h>
 #include "puf_fn.h"
 
 #define EPS 1.0e-10f
-#define TWO_PIF (2.0f * M_PIf)
-#define DEG2RAD_COEF (M_PIf/180.0f)
-#define RAD2DEG_COEF (180.0f/M_PIf)
+#define MY_PIf 3.14159265358979323846f
+#define TWO_PIF (2.0f * MY_PIf)
+#define DEG2RAD_COEF (MY_PIf/180.0f)
+#define RAD2DEG_COEF (180.0f/MY_PIf)
 
 PUF_FN static inline float r(float x, float y) {
     return sqrtf(x * x + y * y);
@@ -100,9 +97,9 @@ PUF_FN static inline float brand(unsigned int *seed, float prob) {
 PUF_FN static inline float normalize_angle(float ang) {
     if (fabsf(ang) > TWO_PIF)
         ang = fmodf(ang, TWO_PIF);
-    if (ang < -M_PIf)
+    if (ang < -MY_PIf)
         ang += TWO_PIF;
-    if (ang > M_PIf)
+    if (ang > MY_PIf)
         ang -= TWO_PIF;
     return ang;
 }

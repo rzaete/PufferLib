@@ -39,6 +39,10 @@ Weights* load_weights(const char* filename) {
     return weights;
 }
 
+void rewind_weights(Weights* weights) {
+    weights->idx = 0;
+}
+
 float* get_weights(Weights* weights, int num_weights) {
     float* data = &weights->data[weights->idx];
     weights->idx += num_weights;

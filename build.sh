@@ -20,7 +20,10 @@ set -e
 #   ./build.sh cache_data            # Sweep log cache -> ./cache_data
 #   ./build.sh trailer               # 5.0 trailer -> ./resources/trailer/trailer (also exports diagrams)
 #
-# Env is compiled in. Run: ./puffer train|eval|match|sweep [--section.key=value ...]
+# Env is compiled in. Run:
+#   ./puffer train|eval [latest|MODEL.bin|ENV latest] [--section.key=value ...]
+#   ./puffer match|sweep [--section.key=value ...]
+# ENV latest loads the newest checkpoints/ENV/*.bin into this binary's policy.
 
 if [ -z "$1" ]; then
     echo "Usage: ./build.sh ENV [OUT] [--cu] [--float] [--debug] [--cpu] [--web] [--profile]"

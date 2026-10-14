@@ -26,8 +26,8 @@ PUF_FN void pack_time_obs(int current_tick, int max_ticks, float *obs, int *idx)
     obs[(*idx)++] = (float)current_tick / max_ticks;
 }
 
-PUF_FN void pack_stadium_time_obs(Stadium *stadium, int max_time, float *obs, int *idx) {
-    obs[(*idx)++] = (float)stadium->time / max_time;
+PUF_FN void pack_stadium_time_obs(Stadium *stadium, int end_time, float *obs, int *idx) {
+    obs[(*idx)++] = (float)stadium->time / end_time;
 }
 
 PUF_FN void pack_playmode_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
@@ -39,7 +39,7 @@ PUF_FN void pack_playmode_obs(Stadium *stadium, int player_index, float *obs, in
 PUF_FN void pack_heading_obs(float body_rad, int s, float *obs, int *idx) {
     float body = normalize_angle(body_rad);
     if (s < 0)
-        body = normalize_angle(body + M_PIf);
+        body = normalize_angle(body + MY_PIf);
     obs[(*idx)++] = cosf(body);
     obs[(*idx)++] = sinf(body);
 }
