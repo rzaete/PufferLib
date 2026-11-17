@@ -116,6 +116,10 @@ PUF_FN static inline float clamp(float x, float low, float high) {
     return x;
 }
 
+PUF_FN static inline float bound(float low, float value, float high) {
+    return fminf(fmaxf(low, value), high);
+}
+
 PUF_FN static inline void from_polar(float r, float ang, float *out_x, float *out_y) {
     *out_x = r * cosf(ang);
     *out_y = r * sinf(ang);
@@ -146,8 +150,16 @@ PUF_FN static inline float Rad2Deg(float a) {
     return a * RAD2DEG_COEF;
 }
 
+PUF_FN static inline int Rad2IDegRound(const float a) {
+    return (int)rint(Rad2Deg(a));
+}
+
 PUF_FN static inline float sign(float x) {
     return (0.0f < x) - (x < 0.0f);
+}
+
+PUF_FN inline float Quantize(const float v, const float q) {
+    return (q < EPS ? v : rintf(v / q) * q);
 }
 
 #endif // MATH_UTILS_H

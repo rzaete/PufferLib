@@ -192,6 +192,19 @@
 #define CATCHABLE_AREA_L_STRETCH_MIN 1.0f
 #define CATCHABLE_AREA_L_STRETCH_MAX 1.3f
 #define BACK_PASSES true
+#define GOALIE_MAX_MOVES 2
+#define VISIBLE_ANGLE 90.0f
+#define VISIBLE_DISTANCE 3.0f
+
+#define NUM_LINES 4
+#define NUM_LANDMARKS 55
+#define NUM_GOALS 2
+#define NUM_BALLS 1
+#define NARROW_VIEW_ANGLE_NOISE_TERM 1.0f
+#define NORMAL_VIEW_ANGLE_NOISE_TERM 1.0f
+#define WIDE_VIEW_ANGLE_NOISE_TERM 1.0f
+#define QUANTIZE_STEP 0.1f
+#define LANDMARK_QUANTIZE_STEP 0.01f
 
 #pragma endregion
 
@@ -270,6 +283,96 @@ typedef enum {
     NONE
 } CommandType;
 
+typedef enum {
+    NARROW,
+    NORMAL,
+    WIDE
+} ViewWidth;
+
+typedef enum {
+    F_C,
+    F_C_T,
+    F_C_B,
+    F_R_T,
+    F_R_B,
+    F_L_T,
+    F_L_B,
+    F_G_R_B,
+    G_R,
+    F_G_R_T,
+    F_G_L_B,
+    G_L,
+    F_G_L_T,
+    F_P_R_B,
+    F_P_R_C,
+    F_P_R_T,
+    F_P_L_B,
+    F_P_L_C,
+    F_P_L_T,
+    F_T_0,
+    F_T_R_10,
+    F_T_R_20,
+    F_T_R_30,
+    F_T_R_40,
+    F_T_R_50,
+    F_T_L_10,
+    F_T_L_20,
+    F_T_L_30,
+    F_T_L_40,
+    F_T_L_50,
+    F_B_0,
+    F_B_R_10,
+    F_B_R_20,
+    F_B_R_30,
+    F_B_R_40,
+    F_B_R_50,
+    F_B_L_10,
+    F_B_L_20,
+    F_B_L_30,
+    F_B_L_40,
+    F_B_L_50,
+    F_R_0,
+    F_R_T_10,
+    F_R_T_20,
+    F_R_T_30,
+    F_R_B_10,
+    F_R_B_20,
+    F_R_B_30,
+    F_L_0,
+    F_L_T_10,
+    F_L_T_20,
+    F_L_T_30,
+    F_L_B_10,
+    F_L_B_20,
+    F_L_B_30,
+    UNKNOWN_FLAG,
+    UNKNOWN_GOAL,
+} LandmarkId;
+
+typedef enum {
+    BALL_ID_DEFAULT,
+    UNKNOWN_BALL,
+} BallId;
+
+typedef enum {
+    PLAYER_ID_DEFAULT,
+    UNKNOWN_PLAYER,
+} PlayerId;
+
+typedef enum {
+    PLAYER_ACTION_NONE,
+    PLAYER_TACKLING,
+    PLAYER_KICKING,
+} PlayerAction;
+
+typedef enum {
+    LINE_L,
+    LINE_R,
+    LINE_T,
+    LINE_B,
+    UNKNOWN_LINE,
+} LineId;
+
 typedef struct {
     float extra_stamina;
     float dash_power_rate;
@@ -285,6 +388,18 @@ typedef struct {
     float kick_power_rate;
     float foul_detect_probability;
     float catchable_area_l_stretch;
+
+    float unum_far_length;
+    float unum_too_far_length;
+    float team_far_length;
+    float team_too_far_length;
+    float player_max_observation_length;
+    float ball_vel_far_length;
+    float ball_vel_too_far_length;
+    float ball_max_observation_length;
+    float land_vel_far_length;
+    float land_vel_too_far_length;
+    float flag_max_observation_length;
 } MyHeteroPlayer;
 
 typedef struct {
@@ -351,10 +466,10 @@ typedef struct {
     int foul_count[NUM_PLAYERS];
     int turn_count[NUM_PLAYERS];
     int catch_count[NUM_PLAYERS];
-    // int move_count[NUM_PLAYERS];
+    int move_count[NUM_PLAYERS];
     int turn_neck_count[NUM_PLAYERS];
-    // int change_focus_count[NUM_PLAYERS];
-    // int change_view_count[NUM_PLAYERS];
+    int change_focus_count[NUM_PLAYERS];
+    int change_view_count[NUM_PLAYERS];
     // int say_count[NUM_PLAYERS];
     int card_count[NUM_PLAYERS];
 
@@ -364,7 +479,90 @@ typedef struct {
     int hear_capacity_from_opponent[NUM_PLAYERS];
     int goalie_catch_ban[NUM_PLAYERS];
     int goalie_moves_since_catch[NUM_PLAYERS];
+
+    float visible_angle[NUM_PLAYERS];
+    int visual_send_interval[NUM_PLAYERS];
+    ViewWidth view_width[NUM_PLAYERS];
+    float focus_dist[NUM_PLAYERS];
+    float focus_dir[NUM_PLAYERS];
+
+    int visual_send_count[NUM_PLAYERS];
+    float cached_focus_point_x[NUM_PLAYERS];
+    float cached_focus_point_y[NUM_PLAYERS];
+    
+    int seen_landmarks_count[NUM_PLAYERS];
+    LandmarkId seen_landmarks_id[NUM_PLAYERS][NUM_LANDMARKS];
+    float seen_landmarks_dist[NUM_PLAYERS][NUM_LANDMARKS];
+    float seen_landmarks_dir[NUM_PLAYERS][NUM_LANDMARKS];
+    bool seen_landmarks_has_vel_info[NUM_PLAYERS][NUM_LANDMARKS];
+    float seen_landmarks_dist_change[NUM_PLAYERS][NUM_LANDMARKS];
+    float seen_landmarks_dir_change[NUM_PLAYERS][NUM_LANDMARKS];
+
+    int seen_balls_count[NUM_PLAYERS];
+    BallId seen_balls_id[NUM_PLAYERS][NUM_BALLS];
+    float seen_balls_dist[NUM_PLAYERS][NUM_BALLS];
+    float seen_balls_dir[NUM_PLAYERS][NUM_BALLS];
+    bool seen_balls_has_vel_info[NUM_PLAYERS][NUM_BALLS];
+    float seen_balls_dist_change[NUM_PLAYERS][NUM_BALLS];
+    float seen_balls_dir_change[NUM_PLAYERS][NUM_BALLS];
+
+    int seen_players_count[NUM_PLAYERS];
+    PlayerId seen_players_id[NUM_PLAYERS][NUM_PLAYERS - 1];
+    Side seen_players_side[NUM_PLAYERS][NUM_PLAYERS - 1];
+    int seen_players_unum[NUM_PLAYERS][NUM_PLAYERS - 1];
+    int seen_players_is_goalie[NUM_PLAYERS][NUM_PLAYERS - 1];
+    float seen_players_dist[NUM_PLAYERS][NUM_PLAYERS - 1];
+    float seen_players_dir[NUM_PLAYERS][NUM_PLAYERS - 1];
+    bool seen_players_has_vel_info[NUM_PLAYERS][NUM_PLAYERS - 1];
+    float seen_players_dist_change[NUM_PLAYERS][NUM_PLAYERS - 1];
+    float seen_players_dir_change[NUM_PLAYERS][NUM_PLAYERS - 1];
+    bool seen_players_has_body_dir[NUM_PLAYERS][NUM_PLAYERS - 1];
+    int seen_players_body_dir[NUM_PLAYERS][NUM_PLAYERS - 1];
+    int seen_players_head_dir[NUM_PLAYERS][NUM_PLAYERS - 1];
+    bool seen_players_has_action[NUM_PLAYERS][NUM_PLAYERS - 1];
+    PlayerAction seen_players_action[NUM_PLAYERS][NUM_PLAYERS - 1];
+
+    int seen_lines_count[NUM_PLAYERS];
+    LineId seen_lines_id[NUM_PLAYERS][NUM_LINES];
+    float seen_lines_dist[NUM_PLAYERS][NUM_LINES];
+    float seen_lines_dir[NUM_PLAYERS][NUM_LINES];
 } Players;
+
+typedef struct {
+    float pos_x[NUM_LANDMARKS];
+    float pos_y[NUM_LANDMARKS];
+    LandmarkId id[NUM_LANDMARKS];
+} Landmarks;
+
+typedef struct {
+    float pos_x[NUM_GOALS];
+    float pos_y[NUM_GOALS];
+} Goals;
+
+typedef struct {
+    float pos_x;
+    float pos_y;
+    LineId line_id;
+} Line;
+
+typedef struct {
+    float startx;
+    float starty;
+    float endx;
+    float endy;
+} rect_t;
+
+typedef struct {
+    float x;
+    float y;
+    LandmarkId id;
+} flag_t;
+
+typedef struct {
+    char side;
+    float starty;
+    float endy;
+} goal_mouth_t;
 
 typedef struct {
     Players players;
@@ -392,6 +590,16 @@ typedef struct {
     float ball_post_collision_pos_y;
     int ball_collision_count;
     bool ball_collided;
+
+    // Field
+    Goals goals;
+    int goals_size;
+    Landmarks landmarks;
+    int landmarks_size;
+    Line line_l;
+    Line line_r;
+    Line line_t;
+    Line line_b;
 
     bool team_left_enabled;
     bool team_right_enabled;

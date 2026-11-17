@@ -624,6 +624,621 @@ void goalieCatch(Stadium *stadium, int player_index, float dir)
     stadium->players.goalie_moves_since_catch[player_index] = 0; // reset the number of times the goalie moved
 }
 
+void move(Stadium *stadium, int player_index, float x, float y) {
+    if (stadium->players.command_done[player_index])
+        return;
+
+    if (stadium->playmode == PM_BeforeKickOff ||
+        stadium->playmode == PM_AfterGoal
+         /* || M_stadium.playmode() == PM_PenaltySetup_Left */
+         /* || M_stadium.playmode() == PM_PenaltySetup_Right */) {
+        if (stadium->playmode == PM_BeforeKickOff
+            && KICK_OFF_OFFSIDE
+            && x >= -stadium->players.size[player_index]) {
+            // mydiff
+            // send( "(warning moving_to_opponent_field)" );
+        }
+
+        stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
+        stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
+        collisions(stadium);
+    }
+    else if (stadium->playmode == PM_FreeKick
+             && stadium->ball_catcher_index == player_index) {
+        if (GOALIE_MAX_MOVES < 0 
+            || stadium->players.goalie_moves_since_catch[player_index] < GOALIE_MAX_MOVES) {
+            stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
+            stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
+            ++stadium->players.goalie_moves_since_catch[player_index];
+        }
+        else {
+            // mydiff
+            // send( "(error too_many_moves)" );
+        }
+    }
+    else {
+        return;
+    }
+
+    if (stadium->players.left_leg_command_type[player_index] == NONE)
+        stadium->players.left_leg_command_type[player_index] = MOVE;
+    
+    if (stadium->players.right_leg_command_type[player_index] == NONE)
+        stadium->players.right_leg_command_type[player_index] = MOVE;
+
+    stadium->players.command_done[player_index] = true;
+    stadium->players.move_count[player_index] += 1;
+}
+
+void change_view(Stadium *stadium, int player_index, ViewWidth viewWidth) {
+    const float DEFAULT_VISIBLE_ANGLE = Deg2Rad(VISIBLE_ANGLE);
+
+    if (viewWidth == NARROW) {
+        // mydiff : M_synch_see is on by default since version 18 of rcssserver
+        // if (!M_synch_see) {
+        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE / 2.0;
+        //     M_visual_send_interval = 2;
+        // }
+        // else {
+        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (2.0f / 3.0f); // == sim_step / send_step
+        //M_visual_send_interval = (version() >= 18 ? 1 : 1);
+        stadium->players.visual_send_interval[player_index] = 1;
+        // }
+    }
+    else if (viewWidth == NORMAL) {
+        // mydiff
+        // if (!M_synch_see) {
+        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE;
+        //     M_visual_send_interval = 4;
+        // }
+        // else {
+        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (4.0f / 3.0f); // == 2 * sim_step / send_step
+        //M_visual_send_interval = (version() >= 18 ? 1 : 2);
+        stadium->players.visual_send_interval[player_index] = 2;
+        // }
+    }
+    else if (viewWidth == WIDE)
+    {
+        // mydiff
+        // if (!M_synch_see) {
+        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE * 2.0;
+        //     M_visual_send_interval = 8;
+        // }
+        // else {
+        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (6.0f / 3.0f); // == 3 * sim_step / send_step
+        //M_visual_send_interval = (version() >= 18 ? 1 : 3);
+        stadium->players.visual_send_interval[player_index] = 3;
+        // }
+    }
+    else {
+        return;
+    }
+
+    stadium->players.view_width[player_index] = viewWidth;
+    // mydiff : quality is always high since version 18
+    // M_high_quality = true;
+
+    stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
+        stadium->players.focus_dir[player_index],
+        +stadium->players.visible_angle[player_index] * 0.5f);
+
+    ++stadium->players.change_view_count[player_index];
+}
+
+void change_focus(Stadium *stadium, int player_index, float moment_dist, float moment_dir) {
+    stadium->players.focus_dist[player_index] = bound(0.0f,
+        stadium->players.focus_dist[player_index] + moment_dist,
+        40.0f);
+    stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
+        normalize_angle(stadium->players.focus_dir[player_index] + Deg2Rad(moment_dir)),
+        +stadium->players.visible_angle[player_index] * 0.5f);
+
+    ++stadium->players.change_focus_count[player_index];
+}
+
+#pragma endregion
+
+#pragma region visuals
+
+void addLandmark(Stadium *stadium, flag_t flag) {
+    if (flag.id == G_L || flag.id == G_R) {
+        stadium->goals.pos_x[stadium->goals_size] = flag.x;
+        stadium->goals.pos_y[stadium->goals_size] = flag.y;
+        stadium->goals_size++;
+    }
+    stadium->landmarks.pos_x[stadium->landmarks_size] = flag.x;
+    stadium->landmarks.pos_y[stadium->landmarks_size] = flag.y;
+    stadium->landmarks_size++;
+}
+
+float distQStep(Stadium *stadium, int player_index) {
+    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
+    if (stadium->players.view_width[player_index] == NORMAL)
+        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
+    else if (stadium->players.view_width[player_index] == WIDE)
+        term = WIDE_VIEW_ANGLE_NOISE_TERM;
+    return QUANTIZE_STEP * term;
+}
+
+float landDistQStep(Stadium *stadium, int player_index) {
+    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
+    if (stadium->players.view_width[player_index] == NORMAL)
+        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
+    else if (stadium->players.view_width[player_index] == WIDE)
+        term = WIDE_VIEW_ANGLE_NOISE_TERM;
+    return LANDMARK_QUANTIZE_STEP * term;
+}
+
+float dirQStep(Stadium *stadium, int player_index) {
+    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
+    if (stadium->players.view_width[player_index] == NORMAL)
+        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
+    else if (stadium->players.view_width[player_index] == WIDE)
+        term = WIDE_VIEW_ANGLE_NOISE_TERM;
+    return 0.1 * term;
+}
+
+float calcRadDir(Stadium *stadium, int player_index, float obj_pos_x, float obj_pos_y) {
+    return normalize_angle(angleFromBody(stadium, player_index, obj_pos_x, obj_pos_y) - stadium->players.angle_neck_committed[player_index]);
+}
+
+int rad2Deg(const float rad) {
+    return Rad2IDegRound(rad);
+}
+
+int calcDegDir(const float rad_dir) {
+    return rad2Deg(rad_dir);
+}
+
+int calcBodyDir(Stadium *stadium, int observer, int other) {
+    return rad2Deg(normalize_angle(stadium->players.angle_body_committed[other]
+        - stadium->players.angle_body_committed[observer]
+        - stadium->players.angle_neck_committed[observer]));
+}
+
+int calcHeadDir(Stadium *stadium, int observer, int other) {
+    return rad2Deg(normalize_angle(stadium->players.angle_neck_committed[other]
+        + stadium->players.angle_body_committed[other]
+        - stadium->players.angle_body_committed[observer]
+        - stadium->players.angle_neck_committed[observer]));
+}
+
+PlayerAction playerVisualAction(Stadium *stadium, int other) {
+    if (stadium->players.tackle_cycles[other] > 0)
+        return PLAYER_TACKLING;
+    if (stadium->players.kick_cycles[other] >= 0)
+        return PLAYER_KICKING;
+    return PLAYER_ACTION_NONE;
+}
+
+void setSeenPlayerDetail(Stadium *stadium, int observer, int slot, int other, bool has_body, bool has_action) {
+    if (has_body) {
+        stadium->players.seen_players_has_body_dir[observer][slot] = true;
+        stadium->players.seen_players_body_dir[observer][slot] = calcBodyDir(stadium, observer, other);
+        stadium->players.seen_players_head_dir[observer][slot] = calcHeadDir(stadium, observer, other);
+    }
+    else {
+        stadium->players.seen_players_has_body_dir[observer][slot] = false;
+        stadium->players.seen_players_body_dir[observer][slot] = 0;
+        stadium->players.seen_players_head_dir[observer][slot] = 0;
+    }
+
+    stadium->players.seen_players_has_action[observer][slot] = has_action;
+    stadium->players.seen_players_action[observer][slot] = has_action
+        ? playerVisualAction(stadium, other)
+        : PLAYER_ACTION_NONE;
+}
+
+float calcUnQuantDist(Stadium *stadium, int player_index, float obj_pos_x, float obj_pos_y) {
+    return distance(stadium->players.pos_x[player_index], stadium->players.pos_y[player_index], obj_pos_x, obj_pos_y);
+}
+
+float calcDistImpl(const float actual_dist, const float focus_dist, const float qstep) {
+    const float quant_dist = expf(Quantize(logf(actual_dist + EPS), qstep));
+    const float quant_focus_dist = expf(Quantize(logf(focus_dist + EPS), qstep));
+    const float observed_dist = fmaxf(0.0f, actual_dist - ((focus_dist - quant_focus_dist) + (actual_dist - quant_dist)) / 2.0f);
+    return Quantize(observed_dist, 0.1f);
+}
+
+float calcNoisyDist(Stadium *stadium, int player_index, const float obj_pos_x, const float obj_pos_y, const float actual_dist) {
+    // mydiff : similar to above
+    float focus_dist = distance(stadium->players.cached_focus_point_x[player_index], 
+        stadium->players.cached_focus_point_y[player_index],
+        obj_pos_x, obj_pos_y);
+    float qstep = distQStep(stadium, player_index);
+    return calcDistImpl(actual_dist, focus_dist, qstep);
+}
+
+float calcNoisyDistLandmark(Stadium *stadium, int player_index, float obj_pos_x, float obj_pos_y, float actual_dist) {
+    // mydiff : the original rcssserver call the calcDistLandmark based on the type of the noisyObservation.
+    // if it's gaussian then gaussian implementation is called, otherwise quantized implementation is called.
+    float focus_dist = distance(stadium->players.cached_focus_point_x[player_index], 
+        stadium->players.cached_focus_point_y[player_index],
+        obj_pos_x, obj_pos_y);
+    float qstep = landDistQStep(stadium, player_index);
+    return calcDistImpl(actual_dist, focus_dist, qstep);
+}
+
+void calcNoisyVel(Stadium *stadium, int player_index, const float obj_vel_x, const float obj_vel_y, 
+    const float obj_pos_x, const float obj_pos_y, const float actual_dist, const float noisy_dist, 
+    float *dist_chg, float *dir_chg) {
+    // mydiff : similar to calcNoisyDistLandmark, calcVel has both gaussian and quantize implementation.
+    if (actual_dist != 0.0f) {
+        const float vtmp_x = obj_vel_x - stadium->players.vel_x[player_index];
+        const float vtmp_y = obj_vel_y - stadium->players.vel_y[player_index];
+        const float etmp_x = (obj_pos_x - stadium->players.pos_x[player_index]) / actual_dist;
+        const float etmp_y = (obj_pos_y - stadium->players.pos_y[player_index]) / actual_dist;
+        *dist_chg = vtmp_x * etmp_x + vtmp_y * etmp_y;
+        *dir_chg = vtmp_y * etmp_x - vtmp_x * etmp_y;
+        *dir_chg /= actual_dist;
+        *dir_chg *= RAD2DEG_COEF;
+        *dir_chg = (*dir_chg == 0.0f ? 0.0f : Quantize(*dir_chg, dirQStep(stadium, player_index)));
+        *dist_chg = noisy_dist * Quantize(*dist_chg / actual_dist, 0.02f);
+    }
+    else {
+        *dir_chg = 0.0f;
+        *dist_chg = 0.0f;
+    }
+}
+
+float calcNoFlagVelProb(Stadium *stadium, int player_index, float dist) {
+    return ((dist - stadium->players.player_type[player_index].land_vel_far_length) / 
+        (stadium->players.player_type[player_index].land_vel_too_far_length - stadium->players.player_type[player_index].land_vel_far_length));
+}
+
+float calcNoBallVelProb(Stadium *stadium, int player_index, float dist) {
+    return ((dist - stadium->players.player_type[player_index].ball_vel_far_length) /
+        (stadium->players.player_type[player_index].ball_vel_too_far_length - stadium->players.player_type[player_index].ball_vel_far_length));
+}
+
+float calcNoTeamProb(Stadium *stadium, int player_index, float dist) {
+    return ((dist - stadium->players.player_type[player_index].team_far_length) / 
+        (stadium->players.player_type[player_index].team_too_far_length - stadium->players.player_type[player_index].team_far_length));
+}
+
+float calcNoUnumProb(Stadium *stadium, int player_index, float dist) {
+    return ((dist - stadium->players.player_type[player_index].unum_far_length) / 
+        (stadium->players.player_type[player_index].unum_too_far_length - stadium->players.player_type[player_index].unum_far_length));
+}
+
+bool decide(Stadium *stadium, const float prob) {
+    if (prob >= 1.0f) return true;
+    if (prob <= 0.0f) return false;
+    return brand(&stadium->seed, prob);
+}
+
+void sendFlags(Stadium *stadium, int player_index) {
+    for (int i = 0 ; i < stadium->landmarks_size ; i++) {
+        int seen_landmark_index = stadium->players.seen_landmarks_count[player_index];
+        const float landmark_x = stadium->landmarks.pos_x[i];
+        const float landmark_y = stadium->landmarks.pos_y[i];
+        const float ang = calcRadDir(stadium, player_index, landmark_x, landmark_y);
+        const float actual_dist = calcUnQuantDist(stadium, player_index, landmark_x, landmark_y);
+        const float noisy_dist = calcNoisyDistLandmark(stadium, player_index, landmark_x, landmark_y, actual_dist);
+
+        if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f
+            && actual_dist < stadium->players.player_type[player_index].flag_max_observation_length) {
+            stadium->players.seen_landmarks_id[player_index][seen_landmark_index] = stadium->landmarks.id[i];
+            if (decide(stadium, calcNoFlagVelProb(stadium, player_index, noisy_dist))) {
+                stadium->players.seen_landmarks_dist[player_index][seen_landmark_index] = noisy_dist;
+                stadium->players.seen_landmarks_dir[player_index][seen_landmark_index] = calcDegDir(ang);
+                stadium->players.seen_landmarks_has_vel_info[player_index][seen_landmark_index] = false;
+            }
+            else {
+                float dist_chg, dir_chg;
+                calcNoisyVel(stadium, player_index, 0.0f, 0.0f, landmark_x, landmark_y, actual_dist, noisy_dist, &dist_chg, &dir_chg);
+                stadium->players.seen_landmarks_dist[player_index][seen_landmark_index] = noisy_dist;
+                stadium->players.seen_landmarks_dir[player_index][seen_landmark_index] = calcDegDir(ang);
+                stadium->players.seen_landmarks_has_vel_info[player_index][seen_landmark_index] = true;
+                stadium->players.seen_landmarks_dist_change[player_index][seen_landmark_index] = dist_chg;
+                stadium->players.seen_landmarks_dir_change[player_index][seen_landmark_index] = dir_chg;
+            }
+            stadium->players.seen_landmarks_count[player_index]++;
+        }
+        else if (actual_dist <= VISIBLE_DISTANCE) {
+            stadium->players.seen_landmarks_id[player_index][seen_landmark_index] = 
+                (stadium->landmarks.id[i] == G_L || stadium->landmarks.id[i] == G_R) ? UNKNOWN_GOAL : UNKNOWN_FLAG;
+            stadium->players.seen_landmarks_dist[player_index][seen_landmark_index] = noisy_dist;
+            stadium->players.seen_landmarks_dir[player_index][seen_landmark_index] = calcDegDir(ang);
+            stadium->players.seen_landmarks_has_vel_info[player_index][seen_landmark_index] = false;
+            stadium->players.seen_landmarks_count[player_index]++;
+        }
+    }
+}
+
+void sendBalls(Stadium *stadium, int player_index) {
+    int seen_ball_index = stadium->players.seen_balls_count[player_index];
+    const float ang = calcRadDir(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y);
+    const float actual_dist = calcUnQuantDist(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y);
+    const float noisy_dist = calcNoisyDist(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y, actual_dist);
+
+    if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f 
+        && actual_dist < stadium->players.player_type[player_index].ball_max_observation_length) {
+        stadium->players.seen_balls_id[player_index][seen_ball_index] = BALL_ID_DEFAULT;
+        if (decide(stadium, calcNoBallVelProb(stadium, player_index, noisy_dist))) {
+            stadium->players.seen_balls_dist[player_index][seen_ball_index] = noisy_dist;
+            stadium->players.seen_balls_dir[player_index][seen_ball_index] = calcDegDir(ang);
+            stadium->players.seen_balls_has_vel_info[player_index][seen_ball_index] = false;
+        }
+        else {
+            float dist_chg, dir_chg;
+            calcNoisyVel(stadium, player_index, stadium->ball_vel_x, stadium->ball_vel_y, 
+                stadium->ball_pos_x, stadium->ball_pos_y, actual_dist, noisy_dist, &dist_chg, &dir_chg);
+            stadium->players.seen_balls_dist[player_index][seen_ball_index] = noisy_dist;
+            stadium->players.seen_balls_dir[player_index][seen_ball_index] = calcDegDir(ang);
+            stadium->players.seen_balls_has_vel_info[player_index][seen_ball_index] = true;
+            stadium->players.seen_balls_dist_change[player_index][seen_ball_index] = dist_chg;
+            stadium->players.seen_balls_dir_change[player_index][seen_ball_index] = dir_chg;
+        }
+        stadium->players.seen_balls_count[player_index]++;
+    }
+    else if (actual_dist <= VISIBLE_DISTANCE) {
+        stadium->players.seen_balls_id[player_index][seen_ball_index] = UNKNOWN_BALL;
+        stadium->players.seen_balls_dist[player_index][seen_ball_index] = noisy_dist;
+        stadium->players.seen_balls_dir[player_index][seen_ball_index] = calcDegDir(ang);
+        stadium->players.seen_balls_has_vel_info[player_index][seen_ball_index] = false;
+        stadium->players.seen_balls_count[player_index]++;
+    }
+}
+
+void sendPlayers(Stadium *stadium, int player_index) {
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        if (i == player_index || stadium->players.enable[i] == false)
+            continue;
+
+        int seen_player_index = stadium->players.seen_players_count[player_index];
+        float other_player_x = stadium->players.pos_x[i];
+        float other_player_y = stadium->players.pos_y[i];
+        const float ang = calcRadDir(stadium, player_index, other_player_x, other_player_y);
+        const float actual_dist = calcUnQuantDist(stadium, player_index, other_player_x, other_player_y);
+        const float noisy_dist = calcNoisyDist(stadium, player_index, other_player_x, other_player_y, actual_dist);
+
+        if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f
+            && actual_dist < stadium->players.player_type[player_index].player_max_observation_length) {
+            stadium->players.seen_players_id[player_index][seen_player_index] = PLAYER_ID_DEFAULT;
+            if (decide(stadium, calcNoTeamProb(stadium, player_index, noisy_dist))) {
+                // no team information
+                stadium->players.seen_players_side[player_index][seen_player_index] = NEUTRAL;
+                stadium->players.seen_players_unum[player_index][seen_player_index] = -1;
+                stadium->players.seen_players_is_goalie[player_index][seen_player_index] = -1;
+                stadium->players.seen_players_dist[player_index][seen_player_index] = noisy_dist;
+                stadium->players.seen_players_dir[player_index][seen_player_index] = calcDegDir(ang);
+                stadium->players.seen_players_has_vel_info[player_index][seen_player_index] = false;
+                setSeenPlayerDetail(stadium, player_index, seen_player_index, i, false, false);
+            }
+            else {
+                if (decide(stadium, calcNoUnumProb(stadium, player_index, noisy_dist))) {
+                    // no unum information
+                    stadium->players.seen_players_side[player_index][seen_player_index] = stadium->players.side[i];
+                    stadium->players.seen_players_unum[player_index][seen_player_index] = -1;
+                    stadium->players.seen_players_is_goalie[player_index][seen_player_index] = -1;
+                    stadium->players.seen_players_dist[player_index][seen_player_index] = noisy_dist;
+                    stadium->players.seen_players_dir[player_index][seen_player_index] = calcDegDir(ang);
+                    stadium->players.seen_players_has_vel_info[player_index][seen_player_index] = false;
+                    setSeenPlayerDetail(stadium, player_index, seen_player_index, i, false, true);
+                }
+                else {
+                    float dist_chg, dir_chg;
+                    float other_player_vel_x = stadium->players.vel_x[i];
+                    float other_player_vel_y = stadium->players.vel_y[i];
+                    calcNoisyVel(stadium, player_index, other_player_vel_x, other_player_vel_y, other_player_x, other_player_y, actual_dist, noisy_dist, &dist_chg, &dir_chg);
+                    stadium->players.seen_players_side[player_index][seen_player_index] = stadium->players.side[i];
+                    stadium->players.seen_players_unum[player_index][seen_player_index] = stadium->players.unum[i];
+                    stadium->players.seen_players_is_goalie[player_index][seen_player_index] = stadium->players.goalie[i];
+                    stadium->players.seen_players_dist[player_index][seen_player_index] = noisy_dist;
+                    stadium->players.seen_players_dir[player_index][seen_player_index] = calcDegDir(ang);
+                    stadium->players.seen_players_has_vel_info[player_index][seen_player_index] = true;
+                    stadium->players.seen_players_dist_change[player_index][seen_player_index] = dist_chg;
+                    stadium->players.seen_players_dir_change[player_index][seen_player_index] = dir_chg;
+                    setSeenPlayerDetail(stadium, player_index, seen_player_index, i, true, true);
+                }
+            }
+            stadium->players.seen_players_count[player_index]++;
+        }
+        else if (actual_dist <= VISIBLE_DISTANCE) {
+            stadium->players.seen_players_id[player_index][seen_player_index] = UNKNOWN_PLAYER;
+            stadium->players.seen_players_side[player_index][seen_player_index] = NEUTRAL;
+            stadium->players.seen_players_unum[player_index][seen_player_index] = -1;
+            stadium->players.seen_players_is_goalie[player_index][seen_player_index] = -1;
+            stadium->players.seen_players_dist[player_index][seen_player_index] = noisy_dist;
+            stadium->players.seen_players_dir[player_index][seen_player_index] = calcDegDir(ang);
+            stadium->players.seen_players_has_vel_info[player_index][seen_player_index] = false;
+            setSeenPlayerDetail(stadium, player_index, seen_player_index, i, false, false);
+            stadium->players.seen_players_count[player_index]++;
+        }
+    }
+}
+
+float calcLineRadDir(Stadium *stadium, int player_index, const float line_normal) {
+    return normalize_angle(line_normal - stadium->players.angle_body_committed[player_index] - stadium->players.angle_neck_committed[player_index]);
+}
+
+bool sendLine(Stadium *stadium, int player_index, Line *line) {
+    float line_pos_x = line->pos_x;
+    /*! the angle of an outward pointing normal ( 90degs to ) to
+      the line */
+    float line_normal;
+
+    //! perp distance of the player from the line
+    float player_2_line;
+
+    //! the x of y value of where the line starts
+    float line_start;
+
+    //! the x or y value of where the line stops
+    float line_stop;
+
+    //! a flag to specify if the line is vertical or horizontal
+    bool vert;
+
+    /*! be very carefull here.  The lines pos.x is actually it's
+      distance from the center of the field, not neccesarily it's
+      x position. */
+
+    //! left line
+    if ( line_pos_x == - PITCH_LENGTH*0.5 ) {
+        line_normal = MY_PIf;
+        if ( stadium->players.pos_x[player_index] < line_pos_x )
+            line_normal = 0.0;
+        player_2_line = line_pos_x - stadium->players.pos_x[player_index];
+        line_start = - PITCH_WIDTH*0.5;
+        line_stop = PITCH_WIDTH*0.5;
+        vert = true;
+    }
+    //! right line
+    else if ( line_pos_x == PITCH_LENGTH*0.5 ) {
+        line_normal = 0.0;
+        if( stadium->players.pos_x[player_index] > line_pos_x )
+            line_normal = MY_PIf;
+        player_2_line = line_pos_x - stadium->players.pos_x[player_index];
+        line_start = - PITCH_WIDTH*0.5;
+        line_stop = PITCH_WIDTH*0.5;
+        vert = true;
+    }
+    //! top line
+    else if ( line_pos_x == - PITCH_WIDTH*0.5 ) {
+        line_normal = -MY_PIf*0.5;
+        if ( stadium->players.pos_y[player_index] < line_pos_x )
+            line_normal = MY_PIf*0.5;
+        player_2_line = line_pos_x - stadium->players.pos_y[player_index];
+        line_start = - PITCH_LENGTH*0.5;
+        line_stop = PITCH_LENGTH*0.5;
+        vert = false;
+    }
+    //! bottom line
+    else if ( line_pos_x == PITCH_WIDTH*0.5 ) {
+        line_normal = MY_PIf*0.5;
+        if ( stadium->players.pos_y[player_index] > line_pos_x )
+            line_normal = -MY_PIf*0.5;
+        player_2_line = line_pos_x - stadium->players.pos_y[player_index];
+        line_start = - PITCH_LENGTH*0.5;
+        line_stop = PITCH_LENGTH*0.5;
+        vert = false;
+    }
+    else {
+        // std::cerr << __FILE__ << ": " << __LINE__
+        //           << ": Error, unknown line: " << line << std::endl;
+        return false;
+    }
+
+    //! angle between the players line of sight and the line's normal
+    float sight_2_line_ang = calcLineRadDir(stadium, player_index, line_normal);
+
+    /*! if the angle between the line of sight and the line's norm
+      is not within -90.0 and 90 degrees then the player is
+      looking parallel or away from the line, thus it cannot be
+      visible. */
+    if (fabsf( sight_2_line_ang ) >= MY_PIf*0.5 ) {
+        return false;
+    }
+
+    /*! this gives us the x or y offset from the player for where
+      their line of sight intersects the line */
+    float line_intersect = player_2_line * tanf( sight_2_line_ang );
+
+    /*! this calculates the actual x or y value for where the line
+      of sight intersects the line.  Because the y axis is
+      inverted, we need to use -line_intersect if the line is
+      vertical. */
+    if ( vert )
+        line_intersect = stadium->players.pos_y[player_index] - line_intersect;
+    else
+        line_intersect += stadium->players.pos_x[player_index];
+
+    /*! If the point that the players line of sight intersects the
+      line beyond it's beginning or end then the player wont see
+      this line */
+    if ( line_intersect < line_start || line_intersect > line_stop ) {
+        return false;
+    }
+
+    float dist, dir;
+    if (sight_2_line_ang > 0)
+        dir = calcDegDir(sight_2_line_ang - MY_PIf * 0.5f);
+    else
+        dir = calcDegDir(sight_2_line_ang + MY_PIf * 0.5f);
+
+    dist = Quantize(expf(Quantize(logf(fabsf(player_2_line / cosf(sight_2_line_ang)) + EPS), landDistQStep(stadium, player_index))), 0.1f);
+    int seen_line_index = stadium->players.seen_lines_count[player_index];
+    stadium->players.seen_lines_id[player_index][seen_line_index] = line->line_id;
+    stadium->players.seen_lines_dist[player_index][seen_line_index] = dist;
+    stadium->players.seen_lines_dir[player_index][seen_line_index] = dir;
+    stadium->players.seen_lines_count[player_index]++;
+    return true;
+}
+
+void sendLines(Stadium *stadium, int player_index) {
+    int line_count = 0;
+    int max_line_count;
+    int min_line_count;
+    if (fabsf(stadium->players.pos_x[player_index]) < PITCH_LENGTH * 0.5f
+        && fabsf(stadium->players.pos_y[player_index]) < PITCH_WIDTH * 0.5f) {
+        min_line_count = max_line_count = 1;
+    }
+    else {
+        max_line_count = 2;
+        min_line_count = 0;
+    }
+
+    if (line_count < max_line_count) {
+        if (sendLine(stadium, player_index, &stadium->line_l))
+            ++line_count;
+    }
+    if (line_count < max_line_count) {
+        if (sendLine(stadium, player_index, &stadium->line_r))
+            ++line_count;
+    }
+    if (line_count < max_line_count) {
+        if (sendLine(stadium, player_index, &stadium->line_t))
+            ++line_count;
+    }
+    if (line_count < max_line_count) {
+        if (sendLine(stadium, player_index, &stadium->line_b))
+            ++line_count;
+    }
+    if (line_count < min_line_count) {
+        // std::cerr << __FILE__ << ": " << __LINE__
+        //           << ": Error rendering visual: not enough lines\n"
+        //           << "Player = " << self() << std::endl;
+    }
+}
+
+void sendVisual(Stadium *stadium, int player_index) {
+    // reset the visual buffers
+    stadium->players.seen_landmarks_count[player_index] = 0;
+    stadium->players.seen_balls_count[player_index] = 0;
+    stadium->players.seen_players_count[player_index] = 0;
+    stadium->players.seen_lines_count[player_index] = 0;
+
+    stadium->players.visual_send_count[player_index]++;
+
+    if (stadium->players.visual_send_count[player_index] >= stadium->players.visual_send_interval[player_index])
+        stadium->players.visual_send_count[player_index] = 0;
+    else
+        return;
+
+    // mydiff : disable gaussian see for now. should look into it later and see if it's easier for the RL to train with gaussian see.
+    // if ( self().isGaussianSee() )
+    // {
+    //     M_noisy_observation = std::shared_ptr< const NoisyObservation >( new GaussianObservation( self() ) );
+    // }
+
+    float focus_point_x, focus_point_y;
+    from_polar(stadium->players.focus_dist[player_index], 
+        normalize_angle(stadium->players.angle_body_committed[player_index] + 
+            stadium->players.angle_neck_committed[player_index] + 
+            stadium->players.focus_dir[player_index]), &focus_point_x, &focus_point_y);
+    focus_point_x += stadium->players.pos_x[player_index];
+    focus_point_y += stadium->players.pos_y[player_index]; 
+    stadium->players.cached_focus_point_x[player_index] = focus_point_x;
+    stadium->players.cached_focus_point_y[player_index] = focus_point_y;
+
+    sendFlags(stadium, player_index);
+    sendBalls(stadium, player_index);
+    sendPlayers(stadium, player_index);
+    sendLines(stadium, player_index);
+}
+
 #pragma endregion
 
 PUF_FN void noise(float randp, float vel_x, float vel_y, unsigned int *seed, float *out_x, float *out_y) {
@@ -3852,6 +4467,21 @@ PUF_FN void setPlayerType(Stadium *stadium, int player_index, const int id) {
     // }
 }
 
+void setDefaultObservationParams(MyHeteroPlayer *player_type) {
+    float maximum_dist_in_pitch = sqrtf(powf(PITCH_LENGTH, 2) + powf(PITCH_WIDTH, 2));
+    player_type->unum_far_length = 20.0;
+    player_type->unum_too_far_length = 40.0;
+    player_type->team_far_length = maximum_dist_in_pitch;  // was 40.0 updated by Nader Zare in 2022-10-13
+    player_type->team_too_far_length = maximum_dist_in_pitch;  // was 60.0 updated by Nader Zare in 2022-10-13
+    player_type->player_max_observation_length = maximum_dist_in_pitch;
+    player_type->ball_vel_far_length = 20.0;
+    player_type->ball_vel_too_far_length = 40.0;
+    player_type->ball_max_observation_length = maximum_dist_in_pitch;
+    player_type->land_vel_far_length = 20.0f;
+    player_type->land_vel_too_far_length = 40.0f;
+    player_type->flag_max_observation_length = maximum_dist_in_pitch;
+}
+
 PUF_FN void hetero_player_setDefault(MyHeteroPlayer *player_type) {
     player_type->player_speed_max = PLAYER_SPEED_MAX;
     player_type->stamina_inc_max = STAMINA_INC_MAX;
@@ -3867,8 +4497,8 @@ PUF_FN void hetero_player_setDefault(MyHeteroPlayer *player_type) {
     player_type->kick_power_rate = KICK_POWER_RATE;
     player_type->foul_detect_probability = FOUL_DETECT_PROBABILITY;
     player_type->catchable_area_l_stretch = 1.0f;
+    setDefaultObservationParams(player_type);
     // mydiff
-    // setDefaultObservationParams();
     // setDefaultGaussianObservationParams();
 }
 
@@ -3938,8 +4568,8 @@ PUF_FN void hetero_player_init(MyHeteroPlayer *player_type, unsigned int *seed) 
         tmp_delta = hetero_player_delta(CATCHABLE_AREA_L_STRETCH_MIN, CATCHABLE_AREA_L_STRETCH_MAX, seed);
         player_type->catchable_area_l_stretch = tmp_delta;
         
+        setDefaultObservationParams(player_type);
         // mydiff
-        // setDefaultObservationParams();
         // setDefaultGaussianObservationParams();
 
         //
@@ -3993,13 +4623,20 @@ PUF_FN void reset_player(Stadium *stadium, int player_index) {
     stadium->players.tackle_cycles[player_index] = 0;
     stadium->players.foul_cycles[player_index] = 0;
 
+    stadium->players.focus_dist[player_index] = 0.0f;
+    stadium->players.focus_dir[player_index] = 0.0f;
+    change_view(stadium, player_index, NORMAL);
+
     stadium->players.kick_count[player_index] = 0;
     stadium->players.dash_count[player_index] = 0;
     stadium->players.tackle_count[player_index] = 0;
     stadium->players.foul_count[player_index] = 0;
     stadium->players.turn_count[player_index] = 0;
     stadium->players.catch_count[player_index] = 0;
+    stadium->players.move_count[player_index] = 0;
     stadium->players.turn_neck_count[player_index] = 0;
+    stadium->players.change_focus_count[player_index] = 0;
+    stadium->players.change_view_count[player_index] = 0;
     stadium->players.card_count[player_index] = 0;
 
     stadium->players.goalie_catch_ban[player_index] = 0;
@@ -4125,12 +4762,206 @@ PUF_FN void stadium_reset(Stadium *stadium) {
     changePlayMode(stadium, PM_BeforeKickOff, NEUTRAL);
 }
 
+void addFlag(Stadium *stadium, flag_t flag) {
+    // add goal to stadium
+    addLandmark(stadium, flag);
+}
+
+flag_t percentify(const rect_t rect, const bool dox, const bool doy, const flag_t flag) {
+    flag_t dest = flag;
+    if (dox) {
+        dest.x *= 0.01f;
+        dest.x = (rect.startx * (1 - dest.x) + rect.endx * (1 + dest.x)) * 0.5f;
+    }
+    if (doy) {
+        dest.y *= 0.01;
+        dest.y = (rect.starty * (1 - dest.y) + rect.endy * (1 + dest.y)) * 0.5f;
+    }
+    return dest;
+}
+
+rect_t toRect(const rect_t rect, const goal_mouth_t goal_mouth) {
+    rect_t dest;
+    if (goal_mouth.side == 'l') {
+        dest.startx = dest.endx = rect.startx;
+    }
+    else {
+        dest.startx = dest.endx = rect.endx;
+    }
+    dest.starty = goal_mouth.starty;
+    dest.endy = goal_mouth.endy;
+    return dest;
+}
+
+rect_t percentify_rect(const rect_t rect, const bool dostartx, const bool dostarty, const bool doendx, const bool doendy, const rect_t target_rect) {
+    rect_t dest = target_rect;
+    if (dostartx) {
+        dest.startx *= 0.01f;
+        dest.startx = (rect.startx * (1 - dest.startx) + rect.endx * (1 + dest.startx)) * 0.5f;
+    }
+    if (dostarty) {
+        dest.starty *= 0.01f;
+        dest.starty = (rect.starty * (1 - dest.starty) + rect.endy * (1 + dest.starty)) * 0.5f;
+    }
+    if (doendx) {
+        dest.endx *= 0.01f;
+        dest.endx = (rect.startx * (1 - dest.endx) + rect.endx * (1 + dest.endx)) * 0.5f;
+    }
+    if (doendy) {
+        dest.endy *= 0.01f;
+        dest.endy = (rect.starty * (1 - dest.endy) + rect.endy * (1 + dest.endy)) * 0.5f;
+    }
+    return dest;
+}
+
+void loadDefaultLandmarks(Stadium *stadium) {
+    const rect_t DEF_PITCH = { -52.5, -34.0, 52.5, 34.0 };
+    const goal_mouth_t GOAL_MOUTH_R = { 'r', -7.01, 7.01 };
+    const goal_mouth_t GOAL_MOUTH_L = { 'l', -7.01, 7.01 };
+    const rect_t PEN_R = { 36.0, -20.16, 100, 20.16 };
+    const rect_t PEN_L = { -36.0, -20.16, -100, 20.16 };
+    const rect_t OUTER_PITCH = { -57.5, -39.0, 57.5, 39.0 };
+
+    const flag_t FLAG_C = {0.0, 0.0, F_C};
+    const flag_t FLAG_C_T = {0.0, -100.0, F_C_T};
+    const flag_t FLAG_C_B = {0.0, 100.0, F_C_B};
+    const flag_t FLAG_R_T = {100.0, -100.0, F_R_T};
+    const flag_t FLAG_R_B = {100.0, 100.0, F_R_B};
+    const flag_t FLAG_L_T = {-100.0, -100.0, F_L_T};
+    const flag_t FLAG_L_B = {-100.0, 100.0, F_L_B};
+    const flag_t FLAG_G_R_B = {0.0, 100.0, F_G_R_B};
+    const flag_t GOAL_R = {0.0, 0.0, G_R};
+    const flag_t FLAG_G_R_T = {0.0, -100.0, F_G_R_T};
+    const flag_t FLAG_G_L_B = {0.0, 100.0, F_G_L_B};
+    const flag_t GOAL_L = {0.0, 0.0, G_L};
+    const flag_t FLAG_G_L_T = {0.0, -100.0, F_G_L_T};
+    const flag_t FLAG_P_R_B = {-100.0, 100.0, F_P_R_B};
+    const flag_t FLAG_P_R_C = {-100.0, 0.0, F_P_R_C};
+    const flag_t FLAG_P_R_T = {-100.0, -100.0, F_P_R_T};
+    const flag_t FLAG_P_L_B = {-100.0, 100.0, F_P_L_B};
+    const flag_t FLAG_P_L_C = {-100.0, 0.0, F_P_L_C};
+    const flag_t FLAG_P_L_T = {-100.0, -100.0, F_P_L_T};
+    const flag_t FLAG_T_0 = {0.0, -100.0, F_T_0};
+    const flag_t FLAG_T_R_10 = {10.0, -100.0, F_T_R_10};
+    const flag_t FLAG_T_R_20 = {20.0, -100.0, F_T_R_20};
+    const flag_t FLAG_T_R_30 = {30.0, -100.0, F_T_R_30};
+    const flag_t FLAG_T_R_40 = {40.0, -100.0, F_T_R_40};
+    const flag_t FLAG_T_R_50 = {50.0, -100.0, F_T_R_50};
+    const flag_t FLAG_T_L_10 = {-10.0, -100.0, F_T_L_10};
+    const flag_t FLAG_T_L_20 = {-20.0, -100.0, F_T_L_20};
+    const flag_t FLAG_T_L_30 = {-30.0, -100.0, F_T_L_30};
+    const flag_t FLAG_T_L_40 = {-40.0, -100.0, F_T_L_40};
+    const flag_t FLAG_T_L_50 = {-50.0, -100.0, F_T_L_50};
+    const flag_t FLAG_B_0 = {0.0, 100.0, F_B_0};
+    const flag_t FLAG_B_R_10 = {10.0, 100.0, F_B_R_10};
+    const flag_t FLAG_B_R_20 = {20.0, 100.0, F_B_R_20};
+    const flag_t FLAG_B_R_30 = {30.0, 100.0, F_B_R_30};
+    const flag_t FLAG_B_R_40 = {40.0, 100.0, F_B_R_40};
+    const flag_t FLAG_B_R_50 = {50.0, 100.0, F_B_R_50};
+    const flag_t FLAG_B_L_10 = {-10.0, 100.0, F_B_L_10};
+    const flag_t FLAG_B_L_20 = {-20.0, 100.0, F_B_L_20};
+    const flag_t FLAG_B_L_30 = {-30.0, 100.0, F_B_L_30};
+    const flag_t FLAG_B_L_40 = {-40.0, 100.0, F_B_L_40};
+    const flag_t FLAG_B_L_50 = {-50.0, 100.0, F_B_L_50};
+    const flag_t FLAG_R_0 = {100.0, 0.0, F_R_0};
+    const flag_t FLAG_R_T_10 = {100.0, -10.0, F_R_T_10};
+    const flag_t FLAG_R_T_20 = {100.0, -20.0, F_R_T_20};
+    const flag_t FLAG_R_T_30 = {100.0, -30.0, F_R_T_30};
+    const flag_t FLAG_R_B_10 = {100.0, 10.0, F_R_B_10};
+    const flag_t FLAG_R_B_20 = {100.0, 20.0, F_R_B_20};
+    const flag_t FLAG_R_B_30 = {100.0, 30.0, F_R_B_30};
+    const flag_t FLAG_L_0 = {-100.0, 0.0, F_L_0};
+    const flag_t FLAG_L_T_10 = {-100.0, -10.0, F_L_T_10};
+    const flag_t FLAG_L_T_20 = {-100.0, -20.0, F_L_T_20};
+    const flag_t FLAG_L_T_30 = {-100.0, -30.0, F_L_T_30};
+    const flag_t FLAG_L_B_10 = {-100.0, 10.0, F_L_B_10};
+    const flag_t FLAG_L_B_20 = {-100.0, 20.0, F_L_B_20};
+    const flag_t FLAG_L_B_30 = {-100.0, 30.0, F_L_B_30};
+    
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_C));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_C_T));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_C_B));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_R_T));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_R_B));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_L_T));
+    addFlag(stadium, percentify(DEF_PITCH, true, true, FLAG_L_B));
+    rect_t GOAL_MOUTH_R_RECT = toRect(DEF_PITCH, GOAL_MOUTH_R);
+    addFlag(stadium, percentify(GOAL_MOUTH_R_RECT, true, true, FLAG_G_R_B));
+    addFlag(stadium, percentify(GOAL_MOUTH_R_RECT, true, true, GOAL_R));
+    addFlag(stadium, percentify(GOAL_MOUTH_R_RECT, true, true, FLAG_G_R_T));
+    rect_t GOAL_MOUTH_L_RECT = toRect(DEF_PITCH, GOAL_MOUTH_L);
+    addFlag(stadium, percentify(GOAL_MOUTH_L_RECT, true, true, FLAG_G_L_B));
+    addFlag(stadium, percentify(GOAL_MOUTH_L_RECT, true, true, GOAL_L));
+    addFlag(stadium, percentify(GOAL_MOUTH_L_RECT, true, true, FLAG_G_L_T));
+    rect_t PEN_R_RECT = percentify_rect(DEF_PITCH, false, false, true, false, PEN_R);
+    addFlag(stadium, percentify(PEN_R_RECT, true, true, FLAG_P_R_B));
+    addFlag(stadium, percentify(PEN_R_RECT, true, true, FLAG_P_R_C));
+    addFlag(stadium, percentify(PEN_R_RECT, true, true, FLAG_P_R_T));
+    rect_t PEN_L_RECT = percentify_rect(DEF_PITCH, false, false, true, false, PEN_L);
+    addFlag(stadium, percentify(PEN_L_RECT, true, true, FLAG_P_L_B));
+    addFlag(stadium, percentify(PEN_L_RECT, true, true, FLAG_P_L_C));
+    addFlag(stadium, percentify(PEN_L_RECT, true, true, FLAG_P_L_T));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_0));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_R_10));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_R_20));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_R_30));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_R_40));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_R_50));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_L_10));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_L_20));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_L_30));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_L_40));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_T_L_50));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_0));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_R_10));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_R_20));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_R_30));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_R_40));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_R_50));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_L_10));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_L_20));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_L_30));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_L_40));
+    addFlag(stadium, percentify(OUTER_PITCH, false, true, FLAG_B_L_50));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_0));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_T_10));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_T_20));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_T_30));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_B_10));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_B_20));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_R_B_30));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_0));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_T_10));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_T_20));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_T_30));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_10));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_20));
+    addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_30));
+}
+
 PUF_FN void stadium_init(Stadium *stadium, unsigned int seed, unsigned int left_players_count, unsigned int right_players_count, 
     bool left_goalie_enabled, bool right_goalie_enabled) {
     assert(left_players_count + right_players_count == NUM_PLAYERS 
         && "left players count + right players count should be equal to NUM_PLAYERS");
     
     stadium->seed = seed;
+
+    // init field
+    stadium->goals_size = 0;
+    stadium->landmarks_size = 0;
+    stadium->line_l.pos_x = -PITCH_LENGTH / 2.0f;
+    stadium->line_l.pos_y = 0.0f;
+    stadium->line_l.line_id = LINE_L;
+    stadium->line_r.pos_x = PITCH_LENGTH / 2.0f;
+    stadium->line_r.pos_y = 0.0f;
+    stadium->line_r.line_id = LINE_R;
+    stadium->line_t.pos_x = -PITCH_WIDTH / 2.0f;
+    stadium->line_t.pos_y = 0.0f;
+    stadium->line_t.line_id = LINE_T;
+    stadium->line_b.pos_x = PITCH_WIDTH / 2.0f;
+    stadium->line_b.pos_y = 0.0f;
+    stadium->line_b.line_id = LINE_B;
+    loadDefaultLandmarks(stadium);
 
     hetero_player_setDefault(&stadium->player_types[0]);
     for (int i = 1; i < PLAYER_TYPES; i++) {
