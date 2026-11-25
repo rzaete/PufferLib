@@ -198,8 +198,8 @@ resources/trailer/shots/*.mp4
 
 vendor/fast-nle/
 *.rcl
-puffer
-rcssemptynet
-rcssfull
-rcssmatch
-field_setups
+/puffer
+/rcssemptynet
+/rcssfull
+/rcssmatch
+/field_setups

@@ -37,9 +37,9 @@ void increment_ticks(CommonEpisodeStats *episode_stats, int num_agents) {
     episode_stats->tick += 1;
 }
 
-void apply_actions_for_agents(Stadium *stadium, Agent *agents, int num_agents, int agent_to_player_index_offset) {
+void apply_actions_for_agents(Stadium *stadium, Rcss2dActions *rcss_actions, Agent *agents, int num_agents, int agent_to_player_index_offset) {
     for (int a = 0; a < num_agents; a++)
-        apply_actions_for_player(stadium, a + agent_to_player_index_offset, agents[a].actions);
+        apply_actions_for_player(stadium, rcss_actions, a + agent_to_player_index_offset, agents[a].actions);
 }
 
 void init_episode_settings(Dict* kwargs, CommonEpisodeSettings *episode_settings) {

@@ -22,7 +22,7 @@ enum {
     ATN_GOALIE_CATCH = 4,
 };
 
-PUF_FN void apply_actions_for_player(Stadium *stadium, int player_index, const float *player_actions) {
+PUF_FN void apply_actions_for_player(Stadium *stadium, Rcss2dActions *rcss_actions, int player_index, const float *player_actions) {
     float new_actions[NUM_ATNS] = {0};
     const int act_sizes[] = ACT_SIZES;
 
@@ -51,16 +51,24 @@ PUF_FN void apply_actions_for_player(Stadium *stadium, int player_index, const f
     // new_actions[3] = -180.0f + (b3 / (float)(bins3 - 1)) * 360.0f;
 
     if (action_type == ATN_DASH) {
-        dash(stadium, player_index, new_actions[1], new_actions[2]);
+        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_DASH;
+        rcss_actions->body_action_param1[player_index] = new_actions[1];
+        rcss_actions->body_action_param2[player_index] = new_actions[2];
     } else if (action_type == ATN_TURN) {
-        turn(stadium, player_index, new_actions[2], &stadium->seed);
+        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TURN;
+        rcss_actions->body_action_param2[player_index] = new_actions[2];
     } else if (action_type == ATN_KICK) {
-        kick(stadium, player_index, new_actions[1], new_actions[2]);
+        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_KICK;
+        rcss_actions->body_action_param1[player_index] = new_actions[1];
+        rcss_actions->body_action_param2[player_index] = new_actions[2];
     } else if (action_type == ATN_TACKLE) {
+        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TACKLE;
         // player_actions1 > half of the range => foul = true, otherwise foul = false
-        tackle(stadium, player_index, new_actions[2], player_actions[1] > (act_sizes[1] - 1) / 2.0f);
+        rcss_actions->body_action_param1[player_index] = player_actions[1] > (act_sizes[1] - 1) / 2.0f;
+        rcss_actions->body_action_param2[player_index] = new_actions[2];
     } else if (action_type == ATN_GOALIE_CATCH) {
-        goalieCatch(stadium, player_index, new_actions[2]);
+        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_GOALIE_CATCH;
+        rcss_actions->body_action_param2[player_index] = new_actions[2];
     }
 
     // if (new_actions[3] != 0) {
@@ -68,10 +76,10 @@ PUF_FN void apply_actions_for_player(Stadium *stadium, int player_index, const f
     // }
 }
 
-PUF_FN void apply_actions(Stadium *stadium, float *actions, int num_players) {
+PUF_FN void apply_actions(Stadium *stadium, Rcss2dActions *rcss_actions, float *actions, int num_players) {
     for (int player_index = 0; player_index < num_players; player_index++) {
         const float *player_actions = &actions[player_index * NUM_ATNS];
-        apply_actions_for_player(stadium, player_index, player_actions);
+        apply_actions_for_player(stadium, rcss_actions, player_index, player_actions);
     }
 }
 

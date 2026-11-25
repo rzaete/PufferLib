@@ -51,6 +51,7 @@ struct Env {
     // we cannot have arbitrary agents mapped to arbitrary players.
     int agent_to_player_index_offset;
     Stadium stadium;
+    Rcss2dActions rcss_actions;
     unsigned int rng;
     int num_agents;
     Log log;
@@ -105,14 +106,14 @@ void end_episode(RcssEmptyNet* env) {
 void puf_step(RcssEmptyNet* env) {
     Task *current_task = &env->curriculum.tasks[env->episode_settings.task_id]; 
     increment_ticks(&env->episode_stats, env->num_agents);
-    apply_actions_for_agents(&env->stadium, env->agents,
+    apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents,
         env->num_agents, env->agent_to_player_index_offset);
-    apply_actions_for_bots(&env->stadium, env->bot_policy,
+    apply_actions_for_bots(&env->stadium, &env->rcss_actions, env->bot_policy,
         env->num_agents, env->agent_to_player_index_offset,
         current_task->difficulty);
 
     Stadium previous = env->stadium;
-    stadium_step(&env->stadium);
+    stadium_step(&env->stadium, &env->rcss_actions);
 
     AgentReward outcome = calculate_rewards_and_terminals(
         &env->episode_settings, current_task, &previous, &env->stadium,
@@ -166,6 +167,7 @@ void puf_init(Env* env, Dict* kwargs) {
     }
 
     memset(&env->stadium, 0, sizeof(Stadium));
+    memset(&env->rcss_actions, 0, sizeof(Rcss2dActions));
     unsigned int left_players_count = env->episode_settings.primary_side == LEFT ? NUM_AGENTS : NUM_BOTS;
     unsigned int right_players_count = env->episode_settings.primary_side == RIGHT ? NUM_AGENTS : NUM_BOTS;
     stadium_init(&env->stadium, env->rng, left_players_count, right_players_count, 

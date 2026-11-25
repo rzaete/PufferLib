@@ -31,24 +31,28 @@ static float command_power(float difficulty, float max_power) {
     return base_power + difficulty * (max_power - base_power);
 }
 
-static void kick_toward(Stadium *stadium, int player_index, float target_x, float target_y, float power) {
+static void kick_toward(Stadium *stadium, Rcss2dActions *actions, int player_index, float target_x, float target_y, float power) {
     float dir = heading_rad(stadium->ball_pos_x, stadium->ball_pos_y, target_x, target_y);
-    kick(stadium, player_index, power, body_relative_deg(stadium, player_index, dir));
+    actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_KICK;
+    actions->body_action_param1[player_index] = power;
+    actions->body_action_param2[player_index] = body_relative_deg(stadium, player_index, dir);
 }
 
-static void dash_toward(Stadium *stadium, int player_index, float target_x, float target_y, float power) {
+static void dash_toward(Stadium *stadium, Rcss2dActions *actions, int player_index, float target_x, float target_y, float power) {
     float dir = heading_rad(
         stadium->players.pos_x[player_index], stadium->players.pos_y[player_index],
         target_x, target_y);
-    dash(stadium, player_index, power, body_relative_deg(stadium, player_index, dir));
+    actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_DASH;
+    actions->body_action_param1[player_index] = power;
+    actions->body_action_param2[player_index] = body_relative_deg(stadium, player_index, dir);
 }
 
-static void chase_and_shoot(Stadium *stadium, int player_index, float difficulty) {
+static void chase_and_shoot(Stadium *stadium, Rcss2dActions *actions, int player_index, float difficulty) {
     Side side = stadium->players.side[player_index];
     if (ballKickable(stadium, player_index))
-        kick_toward(stadium, player_index, opponent_goal_x(side), 0.0f, command_power(difficulty, MAX_POWER));
+        kick_toward(stadium, actions, player_index, opponent_goal_x(side), 0.0f, command_power(difficulty, MAX_POWER));
     else
-        dash_toward(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y,
+        dash_toward(stadium, actions, player_index, stadium->ball_pos_x, stadium->ball_pos_y,
             command_power(difficulty, MAX_DASH_POWER));
 }
 
@@ -59,10 +63,10 @@ static void goalie_guard_pos(Side side, float ball_y, float *target_x, float *ta
     *target_y = clamp(ball_y, -mouth, mouth);
 }
 
-static void protect_goal(Stadium *stadium, int player_index, float difficulty) {
+static void protect_goal(Stadium *stadium, Rcss2dActions *actions, int player_index, float difficulty) {
     Side side = stadium->players.side[player_index];
     if (stadium->ball_catcher_index == player_index) {
-        kick_toward(stadium, player_index, opponent_goal_x(side), 0.0f, command_power(difficulty, MAX_POWER));
+        kick_toward(stadium, actions, player_index, opponent_goal_x(side), 0.0f, command_power(difficulty, MAX_POWER));
         return;
     }
 
@@ -76,21 +80,27 @@ static void protect_goal(Stadium *stadium, int player_index, float difficulty) {
         && ref_inPenaltyArea(side, stadium->ball_pos_x, stadium->ball_pos_y)
         && dist <= CATCHABLE_AREA_L - 0.02f;
     if (catch_allowed) {
-        if (fabsf(rel) <= Deg2Rad((float)MAX_CATCH_ANGLE - 1.0f))
-            goalieCatch(stadium, player_index, Rad2Deg(rel));
-        else
-            turn(stadium, player_index, Rad2Deg(rel), &stadium->seed);
+        if (fabsf(rel) <= Deg2Rad((float)MAX_CATCH_ANGLE - 1.0f)) {
+            actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_GOALIE_CATCH;
+            actions->body_action_param2[player_index] = Rad2Deg(rel);
+        }
+        else {
+            actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TURN;
+            actions->body_action_param2[player_index] = Rad2Deg(rel);
+        }
         return;
     }
 
     float target_x, target_y;
     goalie_guard_pos(side, stadium->ball_pos_y, &target_x, &target_y);
     if (distance(stadium->players.pos_x[player_index], stadium->players.pos_y[player_index], target_x, target_y) > 0.5f) {
-        dash_toward(stadium, player_index, target_x, target_y, command_power(difficulty, MAX_DASH_POWER));
+        dash_toward(stadium, actions, player_index, target_x, target_y, command_power(difficulty, MAX_DASH_POWER));
         return;
     }
-    if (fabsf(rel) > Deg2Rad(10.0f))
-        turn(stadium, player_index, Rad2Deg(rel), &stadium->seed);
+    if (fabsf(rel) > Deg2Rad(10.0f)) {
+        actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TURN;
+        actions->body_action_param2[player_index] = Rad2Deg(rel);
+    }
 }
 
 static bool teammate_goalie_has_ball(const Stadium *stadium, int player_index, int catcher_index) {
@@ -111,12 +121,12 @@ static bool restart_for_side(const Stadium *stadium, Side side) {
         || mode == PM_GoalKick;
 }
 
-static void bot_step(Stadium *stadium, int player_index, int bot_policy, float difficulty,
+static void bot_step(Stadium *stadium, Rcss2dActions *actions, int player_index, int bot_policy, float difficulty,
     int catcher_at_start, int first_agent, int one_past_last_agent) {
     if (bot_policy != BOT_CHASE_AND_SHOOT)
         return;
     if (stadium->players.goalie[player_index]) {
-        protect_goal(stadium, player_index, difficulty);
+        protect_goal(stadium, actions, player_index, difficulty);
         return;
     }
     if (teammate_goalie_has_ball(stadium, player_index, catcher_at_start)
@@ -153,26 +163,26 @@ static void bot_step(Stadium *stadium, int player_index, int bot_policy, float d
 
         if (player_index == closest && !stadium->free_kick_ref_kick_taken) {
             if (ballKickable(stadium, player_index))
-                kick_toward(stadium, player_index, spot_x, spot_y, 60.0f);
+                kick_toward(stadium, actions, player_index, spot_x, spot_y, 60.0f);
             else
-                dash_toward(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y,
+                dash_toward(stadium, actions, player_index, stadium->ball_pos_x, stadium->ball_pos_y,
                     command_power(difficulty, MAX_DASH_POWER));
         }
         else if (distance(stadium->players.pos_x[player_index],
             stadium->players.pos_y[player_index], spot_x, spot_y) > 1.0f)
-            dash_toward(stadium, player_index, spot_x, spot_y,
+            dash_toward(stadium, actions, player_index, spot_x, spot_y,
                 command_power(difficulty, MAX_DASH_POWER));
         return;
     }
 
-    chase_and_shoot(stadium, player_index, difficulty);
+    chase_and_shoot(stadium, actions, player_index, difficulty);
 }
 
 static bool is_controlled_by_agent(int player_index, int first_agent, int one_past_last_agent) {
     return player_index >= first_agent && player_index < one_past_last_agent;
 }
 
-static void apply_actions_for_bots(Stadium *stadium, int bot_policy, int num_agents,
+static void apply_actions_for_bots(Stadium *stadium, Rcss2dActions *actions, int bot_policy, int num_agents,
     int agent_to_player_index_offset, float difficulty) {
     if (bot_policy == BOT_STATIONARY)
         return;
@@ -186,7 +196,7 @@ static void apply_actions_for_bots(Stadium *stadium, int bot_policy, int num_age
             continue;
         if (!stadium->players.goalie[player_index])
             continue;
-        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start,
+        bot_step(stadium, actions, player_index, bot_policy, difficulty, catcher_at_start,
             first_agent, one_past_last_agent);
     }
 
@@ -196,7 +206,7 @@ static void apply_actions_for_bots(Stadium *stadium, int bot_policy, int num_age
             continue;
         if (stadium->players.goalie[player_index])
             continue;
-        bot_step(stadium, player_index, bot_policy, difficulty, catcher_at_start,
+        bot_step(stadium, actions, player_index, bot_policy, difficulty, catcher_at_start,
             first_agent, one_past_last_agent);
     }
 }

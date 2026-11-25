@@ -201,10 +201,10 @@ static void step_match(PufferNet* left, PufferNet* right, float* observations,
 
     increment_ticks(&env->episode_stats, env->num_agents);
     if (left) {
-        apply_actions_for_agents(&env->stadium, env->agents, NUM_LEFT, 0);
+        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents, NUM_LEFT, 0);
     }
     if (right) {
-        apply_actions_for_agents(&env->stadium, env->agents + NUM_LEFT,
+        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents + NUM_LEFT,
             NUM_RIGHT, NUM_LEFT);
     }
     if (!left || !right) {
@@ -216,10 +216,10 @@ static void step_match(PufferNet* left, PufferNet* right, float* observations,
             offset = NUM_LEFT;
             n_agents = NUM_RIGHT;
         }
-        apply_actions_for_bots(&env->stadium, BOT_CHASE_AND_SHOOT,
+        apply_actions_for_bots(&env->stadium, &env->rcss_actions, BOT_CHASE_AND_SHOOT,
             n_agents, offset, 1.0f);
     }
-    puf_advance(env);
+    stadium_step(&env->stadium, &env->rcss_actions);
 }
 
 static void bind_env(Env* env, unsigned int seed, int act_n,

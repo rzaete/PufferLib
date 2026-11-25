@@ -540,10 +540,10 @@ typedef struct {
 } Goals;
 
 typedef struct {
-    float pos_x;
-    float pos_y;
-    LineId line_id;
-} Line;
+    float pos_x[NUM_LINES];
+    float pos_y[NUM_LINES];
+    LineId line_id[NUM_LINES];
+} Lines;
 
 typedef struct {
     float startx;
@@ -563,6 +563,26 @@ typedef struct {
     float starty;
     float endy;
 } goal_mouth_t;
+
+typedef enum {
+    RCSS2D_BODY_ACTION_DASH = 0,
+    RCSS2D_BODY_ACTION_TURN = 1,
+    RCSS2D_BODY_ACTION_KICK = 2,
+    RCSS2D_BODY_ACTION_TACKLE = 3,
+    RCSS2D_BODY_ACTION_GOALIE_CATCH = 4,
+    RCSS2D_BODY_ACTION_MOVE = 5,
+} Rcss2dBodyActionType;
+
+typedef struct {
+    Rcss2dBodyActionType body_action_type[NUM_PLAYERS];
+    float body_action_param1[NUM_PLAYERS];
+    float body_action_param2[NUM_PLAYERS];
+    float neck_turn_moment[NUM_PLAYERS];
+    bool change_view_width[NUM_PLAYERS];
+    ViewWidth new_view_width[NUM_PLAYERS];
+    float focus_change_moment_dist[NUM_PLAYERS];
+    float focus_change_moment_dir[NUM_PLAYERS];
+} Rcss2dActions;
 
 typedef struct {
     Players players;
@@ -596,10 +616,7 @@ typedef struct {
     int goals_size;
     Landmarks landmarks;
     int landmarks_size;
-    Line line_l;
-    Line line_r;
-    Line line_t;
-    Line line_b;
+    Lines lines;
 
     bool team_left_enabled;
     bool team_right_enabled;

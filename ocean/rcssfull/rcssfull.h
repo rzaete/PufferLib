@@ -43,6 +43,7 @@ struct Log {
 struct Env {
     Agent agents[NUM_AGENTS];
     Stadium stadium;
+    Rcss2dActions rcss_actions;
     unsigned int rng;
     int num_agents;
     Log log;
@@ -98,16 +99,16 @@ void end_episode(Env* env) {
 void puf_step(RcssFull* env) {
     increment_ticks(&env->episode_stats, env->num_agents);
     if (env->bot_eval) {
-        apply_actions_for_agents(&env->stadium, env->agents, NUM_LEFT, 0);
-        apply_actions_for_bots(&env->stadium, BOT_CHASE_AND_SHOOT,
+        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents, NUM_LEFT, 0);
+        apply_actions_for_bots(&env->stadium, &env->rcss_actions, BOT_CHASE_AND_SHOOT,
             NUM_LEFT, 0, env->bot_difficulty);
     } else {
-        apply_actions_for_agents(&env->stadium, env->agents,
+        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents,
             env->num_agents, 0);
     }
 
     Stadium previous = env->stadium;
-    stadium_step(&env->stadium);
+    stadium_step(&env->stadium, &env->rcss_actions);
 
     AgentReward outcome = calculate_rewards_and_terminals(
         &env->episode_settings, &env->task, &previous, &env->stadium,
@@ -173,6 +174,7 @@ void puf_init(Env* env, Dict* kwargs) {
     }
 
     memset(&env->stadium, 0, sizeof(Stadium));
+    memset(&env->rcss_actions, 0, sizeof(Rcss2dActions));
     stadium_init(&env->stadium, env->rng, 
         NUM_LEFT, NUM_RIGHT, 
         LEFT_GOALIE_ENABLED, RIGHT_GOALIE_ENABLED);

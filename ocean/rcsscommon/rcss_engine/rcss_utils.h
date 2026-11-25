@@ -5,14 +5,6 @@
 #include "stadium.h"
 #include "gameplay.h"
 
-PUF_FN void ensure_play_on(Stadium *stadium) {
-    stadium_step(stadium);
-    if (stadium->playmode != PM_PlayOn) {
-        changePlayMode(stadium, PM_PlayOn, NEUTRAL);
-        stadium_step(stadium);
-    }
-}
-
 PUF_FN void place_player_in_random_pos(Stadium *stadium, int player_index) {
     const float xmax = PITCH_LENGTH * 0.5f - 2.0f;
     const float ymax = PITCH_WIDTH * 0.5f - 1.0f;

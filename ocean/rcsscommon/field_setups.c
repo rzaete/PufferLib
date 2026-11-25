@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
             Task task = {0};
             task.id = task_id;
             task.difficulty = difficulty;
-            setup_field(&stadium, &task, LEFT, NUM_PLAYERS, NUM_AGENTS, 0);
+            setup_field_for_task(&stadium, &task, LEFT, NUM_PLAYERS, NUM_AGENTS, 0);
             capture(&samples[level * N_SETUPS + i], &stadium);
         }
     }

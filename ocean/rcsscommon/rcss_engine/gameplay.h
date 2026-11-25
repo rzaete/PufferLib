@@ -16,22 +16,23 @@
 #include "basics/puf_fn.h"
 #include "basics/math_utils.h"
 
-PUF_FN void kickTaken(Stadium *stadium, int kicker_index, float accel_x, float accel_y);
-PUF_FN void tackleTaken(Stadium *stadium, int tackler_index, float accel_x, float accel_y, const bool foul);
 PUF_FN void failedTackleTaken(Stadium *stadium, int tackler_index, const bool foul);
-PUF_FN void ballCaught(Stadium *stadium, int catcher_index);
-PUF_FN void ballPunched(Stadium *stadium, int catcher_index, float accel_x, float accel_y);
 PUF_FN void collisions(Stadium *stadium);
 #if REFEREES_ENABLED
-PUF_FN void ref_playModeChange(Stadium *stadium, PlayMode pm);
+PUF_FN void ref_clearPlayersFromBall(Stadium *stadium, const Side side);
 PUF_FN bool ref_isPenaltyShootOut(Stadium *stadium, const Side side);
 PUF_FN void ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r);
-PUF_FN void ref_failedKickTaken(Stadium *stadium, int kicker_index);
-PUF_FN void ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul);
-PUF_FN void ref_failedTackleTaken(Stadium *stadium, int tackler_index, const bool foul);
 PUF_FN void ref_ballTouched(Stadium *stadium, int player_index);
-PUF_FN void ref_ballCaught(Stadium *stadium, int catcher_index);
-PUF_FN void ref_ballPunched(Stadium *stadium, int catcher_index);
+PUF_FN void offside_ref_checkIntentionalAction(Stadium *stadium, int kicker_index);
+PUF_FN void offside_ref_setOffsideMark(Stadium *stadium, int kicker_index, const float accel_r);
+PUF_FN void free_kick_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r);
+PUF_FN void touch_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r);
+PUF_FN void catch_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r);
+PUF_FN void ref_checkFoul(Stadium *stadium, int tackler_index, const bool foul, 
+    bool * detect_charge, bool * detect_yellow, bool * detect_red);
+PUF_FN void foul_ref_callFoul(Stadium *stadium, int tackler_index);
+PUF_FN void penalty_ref_penalty_foul(Stadium *stadium, const Side side);
+PUF_FN void penalty_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r);
 #endif
 
 PUF_FN static inline bool inArea(const float l, const float r, const float t, const float b, float p_x, float p_y) {
@@ -91,97 +92,9 @@ PUF_FN void calcDashAccel(Stadium *stadium, const float consumed_stamina, float 
     }
 }
 
-PUF_FN void apply_legs_effects(Stadium *stadium) {
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i])
-            continue;
-
-        if (stadium->players.left_leg_command_type[i] != DASH && stadium->players.right_leg_command_type[i] != DASH)
-            continue;
-
-        stadium->players.dash_count[i] += 1;
-        float left_power = stadium->players.left_leg_dash_power[i];
-        float right_power = stadium->players.right_leg_dash_power[i];
-        float left_consumed_stamina = (left_power < 0.0f ? -left_power : left_power * 0.5);
-        float right_consumed_stamina = (right_power < 0.0f ? -right_power : right_power * 0.5);
-        float consumed_stamina = left_consumed_stamina + right_consumed_stamina;
-        if (consumed_stamina < 1.0e-5f)
-            continue;
-
-        consumed_stamina = fminf(consumed_stamina, stadium->players.stamina[i] + stadium->players.player_type[i].extra_stamina);
-        left_consumed_stamina = consumed_stamina * left_consumed_stamina / ( left_consumed_stamina + right_consumed_stamina );
-        right_consumed_stamina = consumed_stamina * right_consumed_stamina / ( left_consumed_stamina + right_consumed_stamina );
-            float left_accel_x, left_accel_y, right_accel_x, right_accel_y;
-            calcDashAccel(stadium, left_consumed_stamina, stadium->players.left_leg_dash_power[i],
-                stadium->players.left_leg_dash_dir[i], i, &left_accel_x, &left_accel_y);
-            calcDashAccel(stadium, right_consumed_stamina, stadium->players.right_leg_dash_power[i],
-                stadium->players.right_leg_dash_dir[i], i, &right_accel_x, &right_accel_y);
-            float body_unit_x, body_unit_y;
-            from_polar(1.0f, stadium->players.angle_body_committed[i], &body_unit_x, &body_unit_y);
-            float vel_l_x = stadium->players.vel_x[i] + left_accel_x;
-            float vel_l_y = stadium->players.vel_y[i] + left_accel_y;
-            float vel_r_x = stadium->players.vel_x[i] + right_accel_x;
-            float vel_r_y = stadium->players.vel_y[i] + right_accel_y;
-            const float vel_l_body = body_unit_x * vel_l_x + body_unit_y * vel_l_y;
-            const float vel_r_body = body_unit_x * vel_r_x + body_unit_y * vel_r_y;
-            float new_vel_x = (vel_r_x + vel_l_x) / 2.0f;
-            float new_vel_y = (vel_r_y + vel_l_y) / 2.0f;
-            stadium->players.accel_x[i] += new_vel_x - stadium->players.vel_x[i];
-            stadium->players.accel_y[i] += new_vel_y - stadium->players.vel_y[i];
-            if (stadium->players.left_leg_command_type[i] == DASH && stadium->players.right_leg_command_type[i] == DASH) {
-                float omega = (vel_l_body - vel_r_body) / ( stadium->players.player_type[i].player_size * 2.0f );
-                stadium->players.angle_body[i] = normalize_angle(stadium->players.angle_body_committed[i] +
-                    (1.0f + drand(&stadium->seed, -stadium->players.randp[i], stadium->players.randp[i])) * omega);
-        }
-
-        stadium->players.stamina[i] = fmaxf(0.0f, stadium->players.stamina[i] - consumed_stamina);
-    }
-}
-
-PUF_FN void reset_command_flags(Stadium *stadium) {
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) 
-            continue;
-
-        if (stadium->players.kick_cycles[i] >= 0)
-            stadium->players.kick_cycles[i] -= 1;
-
-        if (stadium->players.dash_cycles[i] >= 0)
-            stadium->players.dash_cycles[i] -= 1;
-
-        if (stadium->players.tackle_cycles[i] > 0)
-            stadium->players.tackle_cycles[i] -= 1;
-
-        if (stadium->players.foul_cycles[i] > 0)
-            stadium->players.foul_cycles[i] -= 1;
-
-        if (stadium->players.kick_cycles[i] <= 0 && stadium->players.tackle_cycles[i] == 0 && stadium->players.foul_cycles[i] == 0)
-            stadium->players.command_done[i] = false;
-
-        stadium->players.turn_neck_done[i] = false;
-        stadium->players.done_received[i] = false;
-        stadium->players.left_leg_command_type[i] = NONE;
-        stadium->players.right_leg_command_type[i] = NONE;
-        stadium->players.left_leg_dash_power[i] = 0.0f;
-        stadium->players.right_leg_dash_power[i] = 0.0f;
-        stadium->players.left_leg_dash_dir[i] = 0.0f;
-        stadium->players.right_leg_dash_dir[i] = 0.0f;
-    }
-}
-
-PUF_FN void updateAngle_player(Stadium *stadium, int player_index) {
-    stadium->players.angle_body_committed[player_index] = stadium->players.angle_body[player_index];
-    stadium->players.angle_neck_committed[player_index] = stadium->players.angle_neck[player_index];
-}
-
 PUF_FN void collidedWithPost(Stadium *stadium, int player_index) {
     stadium->players.state[player_index] |= STATE_POST_COLLIDE;
     stadium->players.post_collide[player_index] = true;
-}
-
-PUF_FN void collidedWithBall(Stadium *stadium, int player_index) {
-    stadium->players.state[player_index] |= (STATE_BALL_TO_PLAYER | STATE_BALL_COLLIDE);
-    stadium->players.ball_collide[player_index] = true;
 }
 
 PUF_FN void collidedWithPlayer(Stadium *stadium, int player_index) {
@@ -195,141 +108,41 @@ PUF_FN void clearCollision(float *post_collision_pos_x, float *post_collision_po
     *collision_count = 0;
 }
 
-PUF_FN void update_stamina_and_capacities_and_reset_states(Stadium *stadium) {
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) 
-            continue;
+PUF_FN void player_discard(Stadium *stadium, int player_index) {
+    if (stadium->players.state[player_index] & STATE_STAND ) {
+        // player_disable(stadium, player_index);
+        if (stadium->players.goalie[player_index] && stadium->ball_catcher_index == player_index)
+            stadium->ball_catcher_index = -1;
 
-        // myo: updateStamina
-        if (stadium->players.stamina[i] <= RECOVER_DEC_THR * STAMINA_MAX) {
-            if (stadium->players.recovery[i] > RECOVER_MIN)
-                stadium->players.recovery[i] -= RECOVER_DEC;
+        stadium->players.enable[player_index] = false;
+        int card = stadium->players.state[player_index];
+        card &= (STATE_YELLOW_CARD | STATE_RED_CARD);
+        stadium->players.state[player_index] = STATE_DISABLE;
+        stadium->players.state[player_index] |= card;
+        stadium->players.pos_x[player_index] = -(stadium->players.unum[player_index] * 3 * stadium->players.side[player_index]);
+        stadium->players.pos_y[player_index] = -PITCH_WIDTH / 2.0f - 3.0f;
+        stadium->players.vel_x[player_index] = 0.0f;
+        stadium->players.vel_y[player_index] = 0.0f;
+        stadium->players.accel_x[player_index] = 0.0f;
+        stadium->players.accel_y[player_index] = 0.0f;
 
-            if (stadium->players.recovery[i] < RECOVER_MIN)
-                stadium->players.recovery[i] = RECOVER_MIN;
-        }
-
-        if (stadium->players.stamina[i] <= EFFORT_DEC_THR * STAMINA_MAX) {
-            if (stadium->players.effort[i] > stadium->players.player_type[i].effort_min)
-                stadium->players.effort[i] -= EFFORT_DEC;
-
-            if (stadium->players.effort[i] < stadium->players.player_type[i].effort_min)
-                stadium->players.effort[i] = stadium->players.player_type[i].effort_min;
-        }
-
-        if (stadium->players.stamina[i] >= EFFORT_INC_THR * STAMINA_MAX) {
-            if (stadium->players.effort[i] < stadium->players.player_type[i].effort_max) {
-                stadium->players.effort[i] += EFFORT_INC;
-                if (stadium->players.effort[i] > stadium->players.player_type[i].effort_max)
-                    stadium->players.effort[i] = stadium->players.player_type[i].effort_max;
-            }
-        }
-
-        float stamina_inc = fminf(stadium->players.recovery[i] * stadium->players.player_type[i].stamina_inc_max, STAMINA_MAX - stadium->players.stamina[i]);
-        if (STAMINA_CAPACITY >= 0.0f) {
-            if (stamina_inc > stadium->players.stamina_capacity[i])
-                stamina_inc = stadium->players.stamina_capacity[i];
-        }
-
-        stadium->players.stamina[i] += stamina_inc;
-        if (stadium->players.stamina[i] > STAMINA_MAX)
-            stadium->players.stamina[i] = STAMINA_MAX;
-
-        if (STAMINA_CAPACITY >= 0.0f) {
-            stadium->players.stamina_capacity[i] -= stamina_inc;
-            if (stadium->players.stamina_capacity[i] < 0.0f)
-                stadium->players.stamina_capacity[i] = 0.0f;
-        }
-
-        // myo: updateCapacity
-        stadium->players.hear_capacity_from_teammate[i] += HEAR_INC;
-        if (stadium->players.hear_capacity_from_teammate[i] > (int)HEAR_MAX)
-            stadium->players.hear_capacity_from_teammate[i] = HEAR_MAX;
-
-        stadium->players.hear_capacity_from_opponent[i] += HEAR_INC;
-        if (stadium->players.hear_capacity_from_opponent[i] > (int)HEAR_MAX)
-            stadium->players.hear_capacity_from_opponent[i] = HEAR_MAX;
-
-        if (stadium->players.goalie_catch_ban[i] > 0 )
-            stadium->players.goalie_catch_ban[i] -= 1;
-
-        // myo: resetState
-        int state = (STATE_STAND | STATE_GOALIE | STATE_DISCARD | STATE_YELLOW_CARD | STATE_RED_CARD);
-        if (stadium->players.kick_cycles[i] > 0)
-            state |= (STATE_KICK | STATE_KICK_FAULT);
-
-        if (stadium->players.tackle_cycles[i] > 0)
-            state |= (STATE_TACKLE | STATE_TACKLE_FAULT);
-
-        if (stadium->players.foul_cycles[i] > 0)
-            state |= STATE_FOUL_CHARGED;
-
-        stadium->players.state[i] &= state;
-    }
-}
-
-#pragma region player_commands
-
-PUF_FN void dashLeftLeg(Stadium *stadium, int player_index, float power, float dir) {
-    if (stadium->players.left_leg_command_type[player_index] != NONE)
-        return;
-
-    stadium->players.left_leg_dash_power[player_index] = normalize_dash_power( power );
-    stadium->players.left_leg_dash_dir[player_index] = normalize_dash_angle( dir );
-    stadium->players.left_leg_command_type[player_index] = DASH;
-    stadium->players.dash_cycles[player_index] = 1;
-    stadium->players.command_done[player_index] = true;
-}
-
-PUF_FN void dashRightLeg(Stadium *stadium, int player_index, float power, float dir) {
-    if (stadium->players.right_leg_command_type[player_index] != NONE)
-        return;
-
-    stadium->players.right_leg_dash_power[player_index] = normalize_dash_power( power );
-    stadium->players.right_leg_dash_dir[player_index] = normalize_dash_angle( dir );
-    stadium->players.right_leg_command_type[player_index] = DASH;
-    stadium->players.dash_cycles[player_index] = 1;
-    stadium->players.command_done[player_index] = true;
-}
-
-PUF_FN void dash(Stadium *stadium, int player_index, float power, float dir) {
-    if (!stadium->players.command_done[player_index]) {
-        dashLeftLeg(stadium, player_index, power, dir);
-        dashRightLeg(stadium, player_index, power, dir);
-    }
-}
-
-PUF_FN void turn(Stadium *stadium, int player_index, float moment, unsigned int *seed) {
-    if (!stadium->players.command_done[player_index]) {
-        if (stadium->players.left_leg_command_type[player_index] == NONE)
-            stadium->players.left_leg_command_type[player_index] = TURN;
+        // todo : need to figure out how to handle this
+        // option 1: move the player to the end of array and change the players_size to active_players_size and reduce it by one.
+        // cons: have to shift all the players after the disabled one to the left and then update all the indexes and pointers
+        // to the players array (e.g. touch_ref_last_indirect_kicker_index)
+        // option 2: have a active_players (initially copied from players array) and then remove the disabled player from it. 
+        // cons: do the pointers and indices point to active_players array or players array?
+        // cons: how does this work if we want to use SOA? (maybe add active and inactive arrays?)
         
-        if (stadium->players.right_leg_command_type[player_index] == NONE)
-            stadium->players.right_leg_command_type[player_index] = TURN;
-
-        stadium->players.angle_body[player_index] = normalize_angle(stadium->players.angle_body_committed[player_index]
-            + (1.0f + drand(seed, -stadium->players.randp[player_index], stadium->players.randp[player_index]))
-            * NormalizeMoment(moment)
-            / (1.0f + stadium->players.player_type[player_index].inertia_moment * r(stadium->players.vel_x[player_index], stadium->players.vel_y[player_index])));
-        stadium->players.turn_count[player_index] += 1;
-        stadium->players.command_done[player_index] = true;
+        if (!(stadium->players.state[player_index] & STATE_DISCARD))
+            stadium->players.state[player_index] |= STATE_DISCARD;
+        else
+            stadium->players.state[player_index] &= ~STATE_DISCARD;
     }
-}
-
-PUF_FN void turn_neck(Stadium *stadium, int player_index, float moment) {
-    if (!stadium->players.turn_neck_done[player_index]) {
-        stadium->players.angle_neck[player_index] = NormalizeNeckAngle(stadium->players.angle_neck_committed[player_index] + NormalizeNeckMoment(moment));
-        stadium->players.turn_neck_count[player_index] += 1;
-        stadium->players.turn_neck_done[player_index] = true;
-    }
-}
-
-PUF_FN float kickableArea(Stadium *stadium, int player_index) {
-    return stadium->players.player_type[player_index].player_size + BALL_SIZE + stadium->players.player_type[player_index].kickable_margin;
 }
 
 PUF_FN bool ballKickable(Stadium *stadium, int player_index) {
-    float area = kickableArea(stadium, player_index);
+    float area = stadium->players.player_type[player_index].player_size + BALL_SIZE + stadium->players.player_type[player_index].kickable_margin;
     return distance2(stadium->players.pos_x[player_index], stadium->players.pos_y[player_index], stadium->ball_pos_x, stadium->ball_pos_y)
         <= area * area;
 }
@@ -338,427 +151,7 @@ PUF_FN float angleFromBody(Stadium *stadium, const int player_index, float obj_p
     return normalize_angle(th(obj_pos_x - stadium->players.pos_x[player_index], obj_pos_y - stadium->players.pos_y[player_index]) - stadium->players.angle_body_committed[player_index]);
 }
 
-PUF_FN bool kick_playmode_faults(PlayMode pm) {
-    return pm == PM_BeforeKickOff
-        || pm == PM_AfterGoal
-        || pm == PM_OffSide
-        || pm == PM_Illegal_Defense
-        || pm == PM_Foul_Charge
-        || pm == PM_Foul_Push
-        || pm == PM_Back_Pass
-        || pm == PM_Free_Kick_Fault
-        || pm == PM_CatchFault
-        || pm == PM_TimeOver;
-}
-
-PUF_FN void kick(Stadium *stadium, int player_index, float power, float dir) {
-    if (stadium->players.command_done[player_index])
-        return;
-
-    stadium->players.command_done[player_index] = true;
-    stadium->players.kick_cycles[player_index] = 1;
-    power = NormalizeKickPower( power );
-    dir = NormalizeMoment( dir );
-    stadium->players.state[player_index] |= STATE_KICK;
-
-    if (kick_playmode_faults(stadium->playmode)) {
-        stadium->players.state[player_index] |= STATE_KICK_FAULT;
-        return;
-    }
-
-    if (!ballKickable(stadium, player_index)) {
-        stadium->players.state[player_index] |= STATE_KICK_FAULT;
-        #if REFEREES_ENABLED
-        ref_failedKickTaken(stadium, player_index);
-        #endif
-        return;
-    }
-
-    float dir_diff = fabsf(angleFromBody(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y));
-    float dist_ball = r(stadium->ball_pos_x - stadium->players.pos_x[player_index], stadium->ball_pos_y - stadium->players.pos_y[player_index]) 
-        - stadium->players.player_type[player_index].player_size - BALL_SIZE;
-    float eff_power = power * stadium->players.player_type[player_index].kick_power_rate * 
-        (1.0f - 0.25f * dir_diff / MY_PIf - 0.25f * dist_ball / stadium->players.player_type[player_index].kickable_margin);
-    float accel_x, accel_y;
-    from_polar(eff_power, dir + stadium->players.angle_body_committed[player_index], &accel_x, &accel_y);
-
-    // [0.5, 1.0]
-    float pos_rate = 0.5f + 0.25f * (dir_diff / MY_PIf + dist_ball / stadium->players.player_type[player_index].kickable_margin);
-    // [0.5, 1.0]
-    float speed_rate = 0.5f + 0.5f * (r(stadium->ball_vel_x, stadium->ball_vel_y) / (BALL_SPEED_MAX * BALL_DECAY));
-    // [0, 2*kick_rand]
-    float max_rand = stadium->players.kick_rand[player_index] * (power / MAX_POWER) * (pos_rate + speed_rate);
-    float kick_noise_x, kick_noise_y;
-    from_polar(drand(&stadium->seed, 0.0f, max_rand), 
-        drand(&stadium->seed, -MY_PIf, MY_PIf), &kick_noise_x, &kick_noise_y);
-    accel_x += kick_noise_x;
-    accel_y += kick_noise_y;
-    kickTaken(stadium, player_index, accel_x, accel_y);
-    stadium->players.kick_count[player_index] += 1;
-}
-
-PUF_FN bool is_tackle_out_of_range(Stadium *stadium, int player_index) {
-    float player_2_ball_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
-    float player_2_ball_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
-    rotate(&player_2_ball_x, &player_2_ball_y, -stadium->players.angle_body_committed[player_index]);
-    float tackle_dist = player_2_ball_x > 0.0f ? TACKLE_DIST : TACKLE_BACK_DIST;
-    return fabsf(tackle_dist) <= 1.0e-5f;
-}
-
-PUF_FN void tackle(Stadium *stadium, int player_index, float power_or_angle, bool foul) {
-    if (stadium->players.command_done[player_index])
-        return;
-
-    if (stadium->players.left_leg_command_type[player_index] == NONE)
-        stadium->players.left_leg_command_type[player_index] = TACKLE;
-
-    if (stadium->players.right_leg_command_type[player_index] == NONE)
-        stadium->players.right_leg_command_type[player_index] = TACKLE;
-
-    stadium->players.command_done[player_index] = true;
-    stadium->players.tackle_cycles[player_index] = TACKLE_CYCLES;
-    stadium->players.tackle_count[player_index] += 1;
-    if (is_tackle_out_of_range(stadium, player_index)) {
-        stadium->players.state[player_index] |= STATE_TACKLE_FAULT;
-        return;
-    }
-
-    float exponent = TACKLE_EXPONENT;
-
-    // 2009-10-22 akiyama: foul option
-    if ( foul ) {
-        foul = false;
-        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-            if (stadium->players.enable[i] && stadium->players.side[i] != stadium->players.side[player_index] && ballKickable(stadium, i)) {
-                foul = true;
-                exponent = FOUL_EXPONENT;
-                break;
-            }
-        }
-    }
-
-    float player_2_ball_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
-    float player_2_ball_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
-    rotate(&player_2_ball_x, &player_2_ball_y, -stadium->players.angle_body_committed[player_index]);
-    float tackle_dist = player_2_ball_x > 0.0f ? TACKLE_DIST : TACKLE_BACK_DIST;
-    // tackle failure probability
-    float prob = (powf(fabsf( player_2_ball_x ) / tackle_dist, exponent ) + 
-        powf(fabsf( player_2_ball_y ) / TACKLE_WIDTH, exponent));
-
-    if (prob < 1.0f) {
-        if (brand(&stadium->seed, 1 - prob)) {
-            stadium->players.state[player_index] |= STATE_TACKLE;
-            if (stadium->playmode == PM_BeforeKickOff ||
-                stadium->playmode == PM_AfterGoal ||
-                stadium->playmode == PM_OffSide ||
-                stadium->playmode == PM_Illegal_Defense ||
-                stadium->playmode == PM_Foul_Charge ||
-                stadium->playmode == PM_Foul_Push ||
-                stadium->playmode == PM_Back_Pass ||
-                stadium->playmode == PM_Free_Kick_Fault ||
-                stadium->playmode == PM_TimeOver )
-                return;
-
-            if ( foul )
-                stadium->players.tackle_cycles[player_index] = 0;
-
-            float power_rate = 1.0f;
-            float accel_x, accel_y;
-            // 2008-02-07 akiyama
-            // new tackle model based on the Thomas Gabel's proposal
-            float angle = NormalizeMoment( power_or_angle );
-            float eff_power = (MAX_BACK_TACKLE_POWER + ((MAX_TACKLE_POWER - MAX_BACK_TACKLE_POWER) * 
-                ( 1.0f - ( fabsf( angle ) / MY_PIf )))) * TACKLE_POWER_RATE;
-            eff_power *= 1.0f - 0.5f * (fabsf(th(player_2_ball_x, player_2_ball_y)) / MY_PIf);
-            from_polar(eff_power, angle + stadium->players.angle_body_committed[player_index], &accel_x, &accel_y);
-
-            // akiyama 2008-01-30
-            // new kick noise
-            // [0.5, 1]
-            float pos_rate = 0.5f + 0.5f * (1.0f - prob);
-            // [0.5, 1]
-            float speed_rate = 0.5f + 0.5f * (r(stadium->ball_vel_x, stadium->ball_vel_y) / (BALL_SPEED_MAX * BALL_DECAY));
-            // [0, 2*tackle_rand]
-            // tackle_rand = kick_rand * server::tackle_rand_factor
-            float max_rand = stadium->players.kick_rand[player_index] * TACKLE_RAND_FACTOR * power_rate * (pos_rate + speed_rate);
-            float tackle_noise_x, tackle_noise_y;
-            from_polar(drand(&stadium->seed, 0.0f, max_rand), 
-                drand(&stadium->seed, -MY_PIf, MY_PIf ), &tackle_noise_x, &tackle_noise_y);
-            accel_x += tackle_noise_x;
-            accel_y += tackle_noise_y;
-            tackleTaken(stadium, player_index, accel_x, accel_y, foul);
-        }
-        else {
-            failedTackleTaken(stadium, player_index, foul);
-            stadium->players.state[player_index] |= (STATE_TACKLE | STATE_TACKLE_FAULT);
-        }
-    }
-    else {
-        failedTackleTaken(stadium, player_index, foul);
-        stadium->players.state[player_index] |= STATE_TACKLE_FAULT;
-    }
-}
-
-
-PUF_FN bool catch_command_faults(Stadium *stadium, int player_index) {
-    return !stadium->players.goalie[player_index]
-        || stadium->players.goalie_catch_ban[player_index] > 0
-        || (stadium->playmode != PM_PlayOn && !ref_isPenaltyShootOut(stadium, NEUTRAL));
-}
-
-void goalieCatch(Stadium *stadium, int player_index, float dir)
-{
-    if (stadium->players.command_done[player_index])
-        return;
-
-    dir = NormalizeCatchAngle(dir);
-
-    stadium->players.command_done[player_index] = true;
-    stadium->players.state[player_index] |= STATE_CATCH;
-
-    //pfr: we should only be able to catch in PlayOn mode
-    //tom: actually the goalie can catch the ball in any playmode, but
-    //infringements should be awarded.  Maybe later.
-    if (catch_command_faults(stadium, player_index)) {
-        stadium->players.state[player_index] |= STATE_CATCH_FAULT;
-        return;
-    }
-
-    // 2009-10-28 akiyama
-    // heterogeneous goalie model proposed by Thomas Gabel
-    stadium->players.goalie_catch_ban[player_index] = CATCH_BAN_CYCLE;
-
-    const float this_catch_area_delta = CATCHABLE_AREA_L 
-        * (stadium->players.player_type[player_index].catchable_area_l_stretch - 1.0f);
-    const float this_catch_area_l_max = CATCHABLE_AREA_L + this_catch_area_delta;
-    const float this_catch_area_l_min = CATCHABLE_AREA_L - this_catch_area_delta;
-    float center_x = this_catch_area_l_max * 0.5f;
-    float center_y = 0.0f;
-    float size_x = this_catch_area_l_max;
-    float size_y = CATCHABLE_AREA_W;
-    const float max_catchable_left = center_x - size_x * 0.5f;
-    const float max_catchable_right = center_x + size_x * 0.5f;
-    const float max_catchable_top = center_y - size_y * 0.5f;
-    const float max_catchable_bottom = center_y + size_y * 0.5f;
-    center_x = this_catch_area_l_min * 0.5f;
-    center_y = 0.0f;
-    size_x = this_catch_area_l_min;
-    size_y = CATCHABLE_AREA_W;
-    const float min_catchable_left = center_x - size_x * 0.5f;
-    const float min_catchable_right = center_x + size_x * 0.5f;
-    const float min_catchable_top = center_y - size_y * 0.5f;
-    const float min_catchable_bottom = center_y + size_y * 0.5f;
-    const float catch_angle = stadium->players.angle_body_committed[player_index] + NormalizeMoment(dir);
-    float rotated_pos_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
-    float rotated_pos_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
-    rotate(&rotated_pos_x, &rotated_pos_y, -catch_angle);
-
-    if (!inArea(max_catchable_left, max_catchable_right, max_catchable_top, max_catchable_bottom, 
-        rotated_pos_x, rotated_pos_y)) {
-        stadium->players.state[player_index] |= STATE_CATCH_FAULT;
-        return;
-    }
-
-    bool success = false;
-    if (inArea(min_catchable_left, min_catchable_right, min_catchable_top, min_catchable_bottom, 
-        rotated_pos_x, rotated_pos_y)) {
-        //success = ( drand( 0, 1 ) <= SP.catchProb() );
-        success = brand(&stadium->seed, CATCH_PROBABILITY);
-        //std::cerr << M_stadium.time()
-        //          << ": goalieCatch min_catchable ok" << std::endl;
-    }
-    else {
-        float catch_prob = CATCH_PROBABILITY
-            - CATCH_PROBABILITY * ((rotated_pos_x - this_catch_area_l_min) / (this_catch_area_l_max - this_catch_area_l_min));
-        catch_prob = fminf(fmaxf(0.0f, catch_prob), 1.0f);
-
-        //success = ( drand( 0, 1 ) <= catch_prob );
-        success = brand(&stadium->seed, catch_prob);
-        //std::cerr << M_stadium.time()
-        //          << ": goalieCatch "
-        //          << " dir=" << Rad2Deg( normalize_angle( angleBodyCommitted() + NormalizeMoment( dir ) ) )
-        //          << " x=" << rotated_pos.x
-        //          << " min_l=" << this_catch_area_l_min
-        //          << " max_l=" << this_catch_area_l_max
-        //          << " catch_prob=" << catch_prob << std::endl;
-    }
-
-    if (success) {
-        float new_pos_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
-        float new_pos_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
-        float mag = r(new_pos_x, new_pos_y);
-        // I would much prefer to cache the message of the catch command
-        // to the end of the cycle and then do all the movements and
-        // playmode changes there, but I feel that would be too much of a
-        // depature from the current behaviour.
-        mag -= BALL_SIZE + stadium->players.player_type[player_index].player_size;
-        normalize(&new_pos_x, &new_pos_y, mag);
-        stadium->players.pos_x[player_index] += new_pos_x;
-        stadium->players.pos_y[player_index] += new_pos_y;
-        stadium->players.angle_body[player_index] = th(new_pos_x, new_pos_y);
-        stadium->players.vel_x[player_index] = 0.0f;
-        stadium->players.vel_y[player_index] = 0.0f;
-        ballCaught(stadium, player_index);
-    }
-    else {
-        stadium->players.state[player_index] |= STATE_CATCH_FAULT;
-        float vel_x = stadium->ball_vel_x;
-        float vel_y = stadium->ball_vel_y;
-        rotate(&vel_x, &vel_y, -catch_angle);
-        vel_x = -vel_x;
-        rotate(&vel_x, &vel_y, catch_angle);
-        float accel_x = vel_x - stadium->ball_vel_x;
-        float accel_y = vel_y - stadium->ball_vel_y;
-
-        // std::cerr << M_stadium.time()
-        //           << ": goalieCatch probabilistic failure."
-        //           << " vel=" << M_stadium.ball().vel()
-        //           << " new_vel=" << vel
-        //           << " accel=" << accel
-        //           << std::endl;
-
-        ballPunched(stadium, player_index, accel_x, accel_y);
-    }
-
-    ++stadium->players.catch_count[player_index];
-    stadium->players.goalie_moves_since_catch[player_index] = 0; // reset the number of times the goalie moved
-}
-
-void move(Stadium *stadium, int player_index, float x, float y) {
-    if (stadium->players.command_done[player_index])
-        return;
-
-    if (stadium->playmode == PM_BeforeKickOff ||
-        stadium->playmode == PM_AfterGoal
-         /* || M_stadium.playmode() == PM_PenaltySetup_Left */
-         /* || M_stadium.playmode() == PM_PenaltySetup_Right */) {
-        if (stadium->playmode == PM_BeforeKickOff
-            && KICK_OFF_OFFSIDE
-            && x >= -stadium->players.size[player_index]) {
-            // mydiff
-            // send( "(warning moving_to_opponent_field)" );
-        }
-
-        stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
-        stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
-        collisions(stadium);
-    }
-    else if (stadium->playmode == PM_FreeKick
-             && stadium->ball_catcher_index == player_index) {
-        if (GOALIE_MAX_MOVES < 0 
-            || stadium->players.goalie_moves_since_catch[player_index] < GOALIE_MAX_MOVES) {
-            stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
-            stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
-            ++stadium->players.goalie_moves_since_catch[player_index];
-        }
-        else {
-            // mydiff
-            // send( "(error too_many_moves)" );
-        }
-    }
-    else {
-        return;
-    }
-
-    if (stadium->players.left_leg_command_type[player_index] == NONE)
-        stadium->players.left_leg_command_type[player_index] = MOVE;
-    
-    if (stadium->players.right_leg_command_type[player_index] == NONE)
-        stadium->players.right_leg_command_type[player_index] = MOVE;
-
-    stadium->players.command_done[player_index] = true;
-    stadium->players.move_count[player_index] += 1;
-}
-
-void change_view(Stadium *stadium, int player_index, ViewWidth viewWidth) {
-    const float DEFAULT_VISIBLE_ANGLE = Deg2Rad(VISIBLE_ANGLE);
-
-    if (viewWidth == NARROW) {
-        // mydiff : M_synch_see is on by default since version 18 of rcssserver
-        // if (!M_synch_see) {
-        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE / 2.0;
-        //     M_visual_send_interval = 2;
-        // }
-        // else {
-        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (2.0f / 3.0f); // == sim_step / send_step
-        //M_visual_send_interval = (version() >= 18 ? 1 : 1);
-        stadium->players.visual_send_interval[player_index] = 1;
-        // }
-    }
-    else if (viewWidth == NORMAL) {
-        // mydiff
-        // if (!M_synch_see) {
-        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE;
-        //     M_visual_send_interval = 4;
-        // }
-        // else {
-        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (4.0f / 3.0f); // == 2 * sim_step / send_step
-        //M_visual_send_interval = (version() >= 18 ? 1 : 2);
-        stadium->players.visual_send_interval[player_index] = 2;
-        // }
-    }
-    else if (viewWidth == WIDE)
-    {
-        // mydiff
-        // if (!M_synch_see) {
-        //     M_visible_angle = DEFAULT_VISIBLE_ANGLE * 2.0;
-        //     M_visual_send_interval = 8;
-        // }
-        // else {
-        stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (6.0f / 3.0f); // == 3 * sim_step / send_step
-        //M_visual_send_interval = (version() >= 18 ? 1 : 3);
-        stadium->players.visual_send_interval[player_index] = 3;
-        // }
-    }
-    else {
-        return;
-    }
-
-    stadium->players.view_width[player_index] = viewWidth;
-    // mydiff : quality is always high since version 18
-    // M_high_quality = true;
-
-    stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
-        stadium->players.focus_dir[player_index],
-        +stadium->players.visible_angle[player_index] * 0.5f);
-
-    ++stadium->players.change_view_count[player_index];
-}
-
-void change_focus(Stadium *stadium, int player_index, float moment_dist, float moment_dir) {
-    stadium->players.focus_dist[player_index] = bound(0.0f,
-        stadium->players.focus_dist[player_index] + moment_dist,
-        40.0f);
-    stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
-        normalize_angle(stadium->players.focus_dir[player_index] + Deg2Rad(moment_dir)),
-        +stadium->players.visible_angle[player_index] * 0.5f);
-
-    ++stadium->players.change_focus_count[player_index];
-}
-
-#pragma endregion
-
 #pragma region visuals
-
-void addLandmark(Stadium *stadium, flag_t flag) {
-    if (flag.id == G_L || flag.id == G_R) {
-        stadium->goals.pos_x[stadium->goals_size] = flag.x;
-        stadium->goals.pos_y[stadium->goals_size] = flag.y;
-        stadium->goals_size++;
-    }
-    stadium->landmarks.pos_x[stadium->landmarks_size] = flag.x;
-    stadium->landmarks.pos_y[stadium->landmarks_size] = flag.y;
-    stadium->landmarks_size++;
-}
-
-float distQStep(Stadium *stadium, int player_index) {
-    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
-    if (stadium->players.view_width[player_index] == NORMAL)
-        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
-    else if (stadium->players.view_width[player_index] == WIDE)
-        term = WIDE_VIEW_ANGLE_NOISE_TERM;
-    return QUANTIZE_STEP * term;
-}
 
 float landDistQStep(Stadium *stadium, int player_index) {
     float term = NARROW_VIEW_ANGLE_NOISE_TERM;
@@ -767,15 +160,6 @@ float landDistQStep(Stadium *stadium, int player_index) {
     else if (stadium->players.view_width[player_index] == WIDE)
         term = WIDE_VIEW_ANGLE_NOISE_TERM;
     return LANDMARK_QUANTIZE_STEP * term;
-}
-
-float dirQStep(Stadium *stadium, int player_index) {
-    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
-    if (stadium->players.view_width[player_index] == NORMAL)
-        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
-    else if (stadium->players.view_width[player_index] == WIDE)
-        term = WIDE_VIEW_ANGLE_NOISE_TERM;
-    return 0.1 * term;
 }
 
 float calcRadDir(Stadium *stadium, int player_index, float obj_pos_x, float obj_pos_y) {
@@ -790,32 +174,18 @@ int calcDegDir(const float rad_dir) {
     return rad2Deg(rad_dir);
 }
 
-int calcBodyDir(Stadium *stadium, int observer, int other) {
-    return rad2Deg(normalize_angle(stadium->players.angle_body_committed[other]
-        - stadium->players.angle_body_committed[observer]
-        - stadium->players.angle_neck_committed[observer]));
-}
-
-int calcHeadDir(Stadium *stadium, int observer, int other) {
-    return rad2Deg(normalize_angle(stadium->players.angle_neck_committed[other]
-        + stadium->players.angle_body_committed[other]
-        - stadium->players.angle_body_committed[observer]
-        - stadium->players.angle_neck_committed[observer]));
-}
-
-PlayerAction playerVisualAction(Stadium *stadium, int other) {
-    if (stadium->players.tackle_cycles[other] > 0)
-        return PLAYER_TACKLING;
-    if (stadium->players.kick_cycles[other] >= 0)
-        return PLAYER_KICKING;
-    return PLAYER_ACTION_NONE;
-}
-
 void setSeenPlayerDetail(Stadium *stadium, int observer, int slot, int other, bool has_body, bool has_action) {
     if (has_body) {
         stadium->players.seen_players_has_body_dir[observer][slot] = true;
-        stadium->players.seen_players_body_dir[observer][slot] = calcBodyDir(stadium, observer, other);
-        stadium->players.seen_players_head_dir[observer][slot] = calcHeadDir(stadium, observer, other);
+        int body_dir = rad2Deg(normalize_angle(stadium->players.angle_body_committed[other]
+            - stadium->players.angle_body_committed[observer]
+            - stadium->players.angle_neck_committed[observer]));
+        int head_dir = rad2Deg(normalize_angle(stadium->players.angle_neck_committed[other]
+            + stadium->players.angle_body_committed[other]
+            - stadium->players.angle_body_committed[observer]
+            - stadium->players.angle_neck_committed[observer]));
+        stadium->players.seen_players_body_dir[observer][slot] = body_dir;
+        stadium->players.seen_players_head_dir[observer][slot] = head_dir;
     }
     else {
         stadium->players.seen_players_has_body_dir[observer][slot] = false;
@@ -824,8 +194,13 @@ void setSeenPlayerDetail(Stadium *stadium, int observer, int slot, int other, bo
     }
 
     stadium->players.seen_players_has_action[observer][slot] = has_action;
+    PlayerAction player_visual_action = PLAYER_ACTION_NONE;
+    if (stadium->players.tackle_cycles[other] > 0)
+        player_visual_action = PLAYER_TACKLING;
+    else if (stadium->players.kick_cycles[other] >= 0)
+        player_visual_action = PLAYER_KICKING;
     stadium->players.seen_players_action[observer][slot] = has_action
-        ? playerVisualAction(stadium, other)
+        ? player_visual_action
         : PLAYER_ACTION_NONE;
 }
 
@@ -845,17 +220,13 @@ float calcNoisyDist(Stadium *stadium, int player_index, const float obj_pos_x, c
     float focus_dist = distance(stadium->players.cached_focus_point_x[player_index], 
         stadium->players.cached_focus_point_y[player_index],
         obj_pos_x, obj_pos_y);
-    float qstep = distQStep(stadium, player_index);
-    return calcDistImpl(actual_dist, focus_dist, qstep);
-}
-
-float calcNoisyDistLandmark(Stadium *stadium, int player_index, float obj_pos_x, float obj_pos_y, float actual_dist) {
-    // mydiff : the original rcssserver call the calcDistLandmark based on the type of the noisyObservation.
-    // if it's gaussian then gaussian implementation is called, otherwise quantized implementation is called.
-    float focus_dist = distance(stadium->players.cached_focus_point_x[player_index], 
-        stadium->players.cached_focus_point_y[player_index],
-        obj_pos_x, obj_pos_y);
-    float qstep = landDistQStep(stadium, player_index);
+    // distQStep(stadium, player_index);
+    float term = NARROW_VIEW_ANGLE_NOISE_TERM;
+    if (stadium->players.view_width[player_index] == NORMAL)
+        term = NORMAL_VIEW_ANGLE_NOISE_TERM;
+    else if (stadium->players.view_width[player_index] == WIDE)
+        term = WIDE_VIEW_ANGLE_NOISE_TERM;
+    float qstep = QUANTIZE_STEP * term;
     return calcDistImpl(actual_dist, focus_dist, qstep);
 }
 
@@ -872,7 +243,14 @@ void calcNoisyVel(Stadium *stadium, int player_index, const float obj_vel_x, con
         *dir_chg = vtmp_y * etmp_x - vtmp_x * etmp_y;
         *dir_chg /= actual_dist;
         *dir_chg *= RAD2DEG_COEF;
-        *dir_chg = (*dir_chg == 0.0f ? 0.0f : Quantize(*dir_chg, dirQStep(stadium, player_index)));
+        // dirQStep(stadium, player_index)
+        float term = NARROW_VIEW_ANGLE_NOISE_TERM;
+        if (stadium->players.view_width[player_index] == NORMAL)
+            term = NORMAL_VIEW_ANGLE_NOISE_TERM;
+        else if (stadium->players.view_width[player_index] == WIDE)
+            term = WIDE_VIEW_ANGLE_NOISE_TERM;
+        float dirQStep = 0.1 * term;
+        *dir_chg = (*dir_chg == 0.0f ? 0.0f : Quantize(*dir_chg, dirQStep));
         *dist_chg = noisy_dist * Quantize(*dist_chg / actual_dist, 0.02f);
     }
     else {
@@ -881,45 +259,64 @@ void calcNoisyVel(Stadium *stadium, int player_index, const float obj_vel_x, con
     }
 }
 
-float calcNoFlagVelProb(Stadium *stadium, int player_index, float dist) {
-    return ((dist - stadium->players.player_type[player_index].land_vel_far_length) / 
-        (stadium->players.player_type[player_index].land_vel_too_far_length - stadium->players.player_type[player_index].land_vel_far_length));
-}
-
-float calcNoBallVelProb(Stadium *stadium, int player_index, float dist) {
-    return ((dist - stadium->players.player_type[player_index].ball_vel_far_length) /
-        (stadium->players.player_type[player_index].ball_vel_too_far_length - stadium->players.player_type[player_index].ball_vel_far_length));
-}
-
-float calcNoTeamProb(Stadium *stadium, int player_index, float dist) {
-    return ((dist - stadium->players.player_type[player_index].team_far_length) / 
-        (stadium->players.player_type[player_index].team_too_far_length - stadium->players.player_type[player_index].team_far_length));
-}
-
-float calcNoUnumProb(Stadium *stadium, int player_index, float dist) {
-    return ((dist - stadium->players.player_type[player_index].unum_far_length) / 
-        (stadium->players.player_type[player_index].unum_too_far_length - stadium->players.player_type[player_index].unum_far_length));
-}
-
 bool decide(Stadium *stadium, const float prob) {
     if (prob >= 1.0f) return true;
     if (prob <= 0.0f) return false;
     return brand(&stadium->seed, prob);
 }
 
-void sendFlags(Stadium *stadium, int player_index) {
+void sendVisual(Stadium *stadium, int player_index) {
+    // reset the visual buffers
+    stadium->players.seen_landmarks_count[player_index] = 0;
+    stadium->players.seen_balls_count[player_index] = 0;
+    stadium->players.seen_players_count[player_index] = 0;
+    stadium->players.seen_lines_count[player_index] = 0;
+
+    stadium->players.visual_send_count[player_index]++;
+
+    if (stadium->players.visual_send_count[player_index] >= stadium->players.visual_send_interval[player_index])
+        stadium->players.visual_send_count[player_index] = 0;
+    else
+        return;
+
+    // mydiff : disable gaussian see for now. should look into it later and see if it's easier for the RL to train with gaussian see.
+    // if ( self().isGaussianSee() )
+    // {
+    //     M_noisy_observation = std::shared_ptr< const NoisyObservation >( new GaussianObservation( self() ) );
+    // }
+
+    float focus_point_x, focus_point_y;
+    from_polar(stadium->players.focus_dist[player_index], 
+        normalize_angle(stadium->players.angle_body_committed[player_index] + 
+            stadium->players.angle_neck_committed[player_index] + 
+            stadium->players.focus_dir[player_index]), &focus_point_x, &focus_point_y);
+    focus_point_x += stadium->players.pos_x[player_index];
+    focus_point_y += stadium->players.pos_y[player_index]; 
+    stadium->players.cached_focus_point_x[player_index] = focus_point_x;
+    stadium->players.cached_focus_point_y[player_index] = focus_point_y;
+
+    // sendFlags(stadium, player_index);
     for (int i = 0 ; i < stadium->landmarks_size ; i++) {
         int seen_landmark_index = stadium->players.seen_landmarks_count[player_index];
         const float landmark_x = stadium->landmarks.pos_x[i];
         const float landmark_y = stadium->landmarks.pos_y[i];
         const float ang = calcRadDir(stadium, player_index, landmark_x, landmark_y);
         const float actual_dist = calcUnQuantDist(stadium, player_index, landmark_x, landmark_y);
-        const float noisy_dist = calcNoisyDistLandmark(stadium, player_index, landmark_x, landmark_y, actual_dist);
+        // const float noisy_dist = calcNoisyDistLandmark(stadium, player_index, landmark_x, landmark_y, actual_dist);
+        // mydiff : the original rcssserver call the calcDistLandmark based on the type of the noisyObservation.
+        // if it's gaussian then gaussian implementation is called, otherwise quantized implementation is called.
+        float focus_dist = distance(stadium->players.cached_focus_point_x[player_index], 
+            stadium->players.cached_focus_point_y[player_index],
+            landmark_x, landmark_y);
+        float qstep = landDistQStep(stadium, player_index);
+        const float noisy_dist = calcDistImpl(actual_dist, focus_dist, qstep);
 
         if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f
             && actual_dist < stadium->players.player_type[player_index].flag_max_observation_length) {
             stadium->players.seen_landmarks_id[player_index][seen_landmark_index] = stadium->landmarks.id[i];
-            if (decide(stadium, calcNoFlagVelProb(stadium, player_index, noisy_dist))) {
+            float no_flag_vel_prob = ((noisy_dist - stadium->players.player_type[player_index].land_vel_far_length) / 
+                (stadium->players.player_type[player_index].land_vel_too_far_length - stadium->players.player_type[player_index].land_vel_far_length));
+            if (decide(stadium, no_flag_vel_prob)) {
                 stadium->players.seen_landmarks_dist[player_index][seen_landmark_index] = noisy_dist;
                 stadium->players.seen_landmarks_dir[player_index][seen_landmark_index] = calcDegDir(ang);
                 stadium->players.seen_landmarks_has_vel_info[player_index][seen_landmark_index] = false;
@@ -944,9 +341,8 @@ void sendFlags(Stadium *stadium, int player_index) {
             stadium->players.seen_landmarks_count[player_index]++;
         }
     }
-}
 
-void sendBalls(Stadium *stadium, int player_index) {
+    // sendBalls(stadium, player_index);
     int seen_ball_index = stadium->players.seen_balls_count[player_index];
     const float ang = calcRadDir(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y);
     const float actual_dist = calcUnQuantDist(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y);
@@ -955,7 +351,9 @@ void sendBalls(Stadium *stadium, int player_index) {
     if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f 
         && actual_dist < stadium->players.player_type[player_index].ball_max_observation_length) {
         stadium->players.seen_balls_id[player_index][seen_ball_index] = BALL_ID_DEFAULT;
-        if (decide(stadium, calcNoBallVelProb(stadium, player_index, noisy_dist))) {
+        float no_ball_vel_prob = ((noisy_dist - stadium->players.player_type[player_index].ball_vel_far_length) /
+            (stadium->players.player_type[player_index].ball_vel_too_far_length - stadium->players.player_type[player_index].ball_vel_far_length));
+        if (decide(stadium, no_ball_vel_prob)) {
             stadium->players.seen_balls_dist[player_index][seen_ball_index] = noisy_dist;
             stadium->players.seen_balls_dir[player_index][seen_ball_index] = calcDegDir(ang);
             stadium->players.seen_balls_has_vel_info[player_index][seen_ball_index] = false;
@@ -979,9 +377,8 @@ void sendBalls(Stadium *stadium, int player_index) {
         stadium->players.seen_balls_has_vel_info[player_index][seen_ball_index] = false;
         stadium->players.seen_balls_count[player_index]++;
     }
-}
 
-void sendPlayers(Stadium *stadium, int player_index) {
+    // sendPlayers(stadium, player_index);
     for (int i = 0 ; i < NUM_PLAYERS ; i++) {
         if (i == player_index || stadium->players.enable[i] == false)
             continue;
@@ -996,7 +393,9 @@ void sendPlayers(Stadium *stadium, int player_index) {
         if (fabsf(ang) < stadium->players.visible_angle[player_index] * 0.5f
             && actual_dist < stadium->players.player_type[player_index].player_max_observation_length) {
             stadium->players.seen_players_id[player_index][seen_player_index] = PLAYER_ID_DEFAULT;
-            if (decide(stadium, calcNoTeamProb(stadium, player_index, noisy_dist))) {
+            float no_team_prob = ((noisy_dist - stadium->players.player_type[player_index].team_far_length) / 
+                (stadium->players.player_type[player_index].team_too_far_length - stadium->players.player_type[player_index].team_far_length));
+            if (decide(stadium, no_team_prob)) {
                 // no team information
                 stadium->players.seen_players_side[player_index][seen_player_index] = NEUTRAL;
                 stadium->players.seen_players_unum[player_index][seen_player_index] = -1;
@@ -1007,7 +406,9 @@ void sendPlayers(Stadium *stadium, int player_index) {
                 setSeenPlayerDetail(stadium, player_index, seen_player_index, i, false, false);
             }
             else {
-                if (decide(stadium, calcNoUnumProb(stadium, player_index, noisy_dist))) {
+                float no_unum_prob = ((noisy_dist - stadium->players.player_type[player_index].unum_far_length) / 
+                    (stadium->players.player_type[player_index].unum_too_far_length - stadium->players.player_type[player_index].unum_far_length));
+                if (decide(stadium, no_unum_prob)) {
                     // no unum information
                     stadium->players.seen_players_side[player_index][seen_player_index] = stadium->players.side[i];
                     stadium->players.seen_players_unum[player_index][seen_player_index] = -1;
@@ -1047,204 +448,138 @@ void sendPlayers(Stadium *stadium, int player_index) {
             stadium->players.seen_players_count[player_index]++;
         }
     }
-}
 
-float calcLineRadDir(Stadium *stadium, int player_index, const float line_normal) {
-    return normalize_angle(line_normal - stadium->players.angle_body_committed[player_index] - stadium->players.angle_neck_committed[player_index]);
-}
-
-bool sendLine(Stadium *stadium, int player_index, Line *line) {
-    float line_pos_x = line->pos_x;
-    /*! the angle of an outward pointing normal ( 90degs to ) to
-      the line */
-    float line_normal;
-
-    //! perp distance of the player from the line
-    float player_2_line;
-
-    //! the x of y value of where the line starts
-    float line_start;
-
-    //! the x or y value of where the line stops
-    float line_stop;
-
-    //! a flag to specify if the line is vertical or horizontal
-    bool vert;
-
-    /*! be very carefull here.  The lines pos.x is actually it's
-      distance from the center of the field, not neccesarily it's
-      x position. */
-
-    //! left line
-    if ( line_pos_x == - PITCH_LENGTH*0.5 ) {
-        line_normal = MY_PIf;
-        if ( stadium->players.pos_x[player_index] < line_pos_x )
-            line_normal = 0.0;
-        player_2_line = line_pos_x - stadium->players.pos_x[player_index];
-        line_start = - PITCH_WIDTH*0.5;
-        line_stop = PITCH_WIDTH*0.5;
-        vert = true;
-    }
-    //! right line
-    else if ( line_pos_x == PITCH_LENGTH*0.5 ) {
-        line_normal = 0.0;
-        if( stadium->players.pos_x[player_index] > line_pos_x )
-            line_normal = MY_PIf;
-        player_2_line = line_pos_x - stadium->players.pos_x[player_index];
-        line_start = - PITCH_WIDTH*0.5;
-        line_stop = PITCH_WIDTH*0.5;
-        vert = true;
-    }
-    //! top line
-    else if ( line_pos_x == - PITCH_WIDTH*0.5 ) {
-        line_normal = -MY_PIf*0.5;
-        if ( stadium->players.pos_y[player_index] < line_pos_x )
-            line_normal = MY_PIf*0.5;
-        player_2_line = line_pos_x - stadium->players.pos_y[player_index];
-        line_start = - PITCH_LENGTH*0.5;
-        line_stop = PITCH_LENGTH*0.5;
-        vert = false;
-    }
-    //! bottom line
-    else if ( line_pos_x == PITCH_WIDTH*0.5 ) {
-        line_normal = MY_PIf*0.5;
-        if ( stadium->players.pos_y[player_index] > line_pos_x )
-            line_normal = -MY_PIf*0.5;
-        player_2_line = line_pos_x - stadium->players.pos_y[player_index];
-        line_start = - PITCH_LENGTH*0.5;
-        line_stop = PITCH_LENGTH*0.5;
-        vert = false;
-    }
-    else {
-        // std::cerr << __FILE__ << ": " << __LINE__
-        //           << ": Error, unknown line: " << line << std::endl;
-        return false;
-    }
-
-    //! angle between the players line of sight and the line's normal
-    float sight_2_line_ang = calcLineRadDir(stadium, player_index, line_normal);
-
-    /*! if the angle between the line of sight and the line's norm
-      is not within -90.0 and 90 degrees then the player is
-      looking parallel or away from the line, thus it cannot be
-      visible. */
-    if (fabsf( sight_2_line_ang ) >= MY_PIf*0.5 ) {
-        return false;
-    }
-
-    /*! this gives us the x or y offset from the player for where
-      their line of sight intersects the line */
-    float line_intersect = player_2_line * tanf( sight_2_line_ang );
-
-    /*! this calculates the actual x or y value for where the line
-      of sight intersects the line.  Because the y axis is
-      inverted, we need to use -line_intersect if the line is
-      vertical. */
-    if ( vert )
-        line_intersect = stadium->players.pos_y[player_index] - line_intersect;
-    else
-        line_intersect += stadium->players.pos_x[player_index];
-
-    /*! If the point that the players line of sight intersects the
-      line beyond it's beginning or end then the player wont see
-      this line */
-    if ( line_intersect < line_start || line_intersect > line_stop ) {
-        return false;
-    }
-
-    float dist, dir;
-    if (sight_2_line_ang > 0)
-        dir = calcDegDir(sight_2_line_ang - MY_PIf * 0.5f);
-    else
-        dir = calcDegDir(sight_2_line_ang + MY_PIf * 0.5f);
-
-    dist = Quantize(expf(Quantize(logf(fabsf(player_2_line / cosf(sight_2_line_ang)) + EPS), landDistQStep(stadium, player_index))), 0.1f);
-    int seen_line_index = stadium->players.seen_lines_count[player_index];
-    stadium->players.seen_lines_id[player_index][seen_line_index] = line->line_id;
-    stadium->players.seen_lines_dist[player_index][seen_line_index] = dist;
-    stadium->players.seen_lines_dir[player_index][seen_line_index] = dir;
-    stadium->players.seen_lines_count[player_index]++;
-    return true;
-}
-
-void sendLines(Stadium *stadium, int player_index) {
-    int line_count = 0;
+    // sendLines(stadium, player_index);
+    int sent_line_count = 0;
     int max_line_count;
-    int min_line_count;
+    // int min_line_count;
     if (fabsf(stadium->players.pos_x[player_index]) < PITCH_LENGTH * 0.5f
         && fabsf(stadium->players.pos_y[player_index]) < PITCH_WIDTH * 0.5f) {
-        min_line_count = max_line_count = 1;
+        max_line_count = 1;
+        // min_line_count = 1;
     }
     else {
         max_line_count = 2;
-        min_line_count = 0;
+        // min_line_count = 0;
     }
 
-    if (line_count < max_line_count) {
-        if (sendLine(stadium, player_index, &stadium->line_l))
-            ++line_count;
+    for (int line_index = 0 ; line_index < NUM_LINES && sent_line_count < max_line_count ; line_index++) {
+        float line_pos_x = stadium->lines.pos_x[line_index];
+        /*! the angle of an outward pointing normal ( 90degs to ) to
+        the line */
+        float line_normal;
+
+        //! perp distance of the player from the line
+        float player_2_line;
+
+        //! the x of y value of where the line starts
+        float line_start;
+
+        //! the x or y value of where the line stops
+        float line_stop;
+
+        //! a flag to specify if the line is vertical or horizontal
+        bool vert;
+
+        /*! be very carefull here.  The lines pos.x is actually it's
+        distance from the center of the field, not neccesarily it's
+        x position. */
+
+        //! left line
+        if ( line_pos_x == - PITCH_LENGTH*0.5 ) {
+            line_normal = MY_PIf;
+            if ( stadium->players.pos_x[player_index] < line_pos_x )
+                line_normal = 0.0;
+            player_2_line = line_pos_x - stadium->players.pos_x[player_index];
+            line_start = - PITCH_WIDTH*0.5;
+            line_stop = PITCH_WIDTH*0.5;
+            vert = true;
+        }
+        //! right line
+        else if ( line_pos_x == PITCH_LENGTH*0.5 ) {
+            line_normal = 0.0;
+            if( stadium->players.pos_x[player_index] > line_pos_x )
+                line_normal = MY_PIf;
+            player_2_line = line_pos_x - stadium->players.pos_x[player_index];
+            line_start = - PITCH_WIDTH*0.5;
+            line_stop = PITCH_WIDTH*0.5;
+            vert = true;
+        }
+        //! top line
+        else if ( line_pos_x == - PITCH_WIDTH*0.5 ) {
+            line_normal = -MY_PIf*0.5;
+            if ( stadium->players.pos_y[player_index] < line_pos_x )
+                line_normal = MY_PIf*0.5;
+            player_2_line = line_pos_x - stadium->players.pos_y[player_index];
+            line_start = - PITCH_LENGTH*0.5;
+            line_stop = PITCH_LENGTH*0.5;
+            vert = false;
+        }
+        //! bottom line
+        else if ( line_pos_x == PITCH_WIDTH*0.5 ) {
+            line_normal = MY_PIf*0.5;
+            if ( stadium->players.pos_y[player_index] > line_pos_x )
+                line_normal = -MY_PIf*0.5;
+            player_2_line = line_pos_x - stadium->players.pos_y[player_index];
+            line_start = - PITCH_LENGTH*0.5;
+            line_stop = PITCH_LENGTH*0.5;
+            vert = false;
+        }
+        else {
+            // std::cerr << __FILE__ << ": " << __LINE__
+            //           << ": Error, unknown line: " << line << std::endl;
+            continue;
+        }
+
+        //! angle between the players line of sight and the line's normal
+        // float sight_2_line_ang = calcLineRadDir(stadium, player_index, line_normal);
+        float sight_2_line_ang = normalize_angle(line_normal - stadium->players.angle_body_committed[player_index] - stadium->players.angle_neck_committed[player_index]);
+
+        /*! if the angle between the line of sight and the line's norm
+        is not within -90.0 and 90 degrees then the player is
+        looking parallel or away from the line, thus it cannot be
+        visible. */
+        if (fabsf(sight_2_line_ang) >= MY_PIf * 0.5f) {
+            continue;
+        }
+
+        /*! this gives us the x or y offset from the player for where
+        their line of sight intersects the line */
+        float line_intersect = player_2_line * tanf( sight_2_line_ang );
+
+        /*! this calculates the actual x or y value for where the line
+        of sight intersects the line.  Because the y axis is
+        inverted, we need to use -line_intersect if the line is
+        vertical. */
+        if ( vert )
+            line_intersect = stadium->players.pos_y[player_index] - line_intersect;
+        else
+            line_intersect += stadium->players.pos_x[player_index];
+
+        /*! If the point that the players line of sight intersects the
+        line beyond it's beginning or end then the player wont see
+        this line */
+        if ( line_intersect < line_start || line_intersect > line_stop ) {
+            continue;
+        }
+
+        float dist, dir;
+        if (sight_2_line_ang > 0)
+            dir = calcDegDir(sight_2_line_ang - MY_PIf * 0.5f);
+        else
+            dir = calcDegDir(sight_2_line_ang + MY_PIf * 0.5f);
+
+        dist = Quantize(expf(Quantize(logf(fabsf(player_2_line / cosf(sight_2_line_ang)) + EPS), landDistQStep(stadium, player_index))), 0.1f);
+        int seen_line_index = stadium->players.seen_lines_count[player_index];
+        stadium->players.seen_lines_id[player_index][seen_line_index] = stadium->lines.line_id[line_index];
+        stadium->players.seen_lines_dist[player_index][seen_line_index] = dist;
+        stadium->players.seen_lines_dir[player_index][seen_line_index] = dir;
+        stadium->players.seen_lines_count[player_index]++;
+        sent_line_count++;
     }
-    if (line_count < max_line_count) {
-        if (sendLine(stadium, player_index, &stadium->line_r))
-            ++line_count;
-    }
-    if (line_count < max_line_count) {
-        if (sendLine(stadium, player_index, &stadium->line_t))
-            ++line_count;
-    }
-    if (line_count < max_line_count) {
-        if (sendLine(stadium, player_index, &stadium->line_b))
-            ++line_count;
-    }
-    if (line_count < min_line_count) {
-        // std::cerr << __FILE__ << ": " << __LINE__
-        //           << ": Error rendering visual: not enough lines\n"
-        //           << "Player = " << self() << std::endl;
-    }
-}
-
-void sendVisual(Stadium *stadium, int player_index) {
-    // reset the visual buffers
-    stadium->players.seen_landmarks_count[player_index] = 0;
-    stadium->players.seen_balls_count[player_index] = 0;
-    stadium->players.seen_players_count[player_index] = 0;
-    stadium->players.seen_lines_count[player_index] = 0;
-
-    stadium->players.visual_send_count[player_index]++;
-
-    if (stadium->players.visual_send_count[player_index] >= stadium->players.visual_send_interval[player_index])
-        stadium->players.visual_send_count[player_index] = 0;
-    else
-        return;
-
-    // mydiff : disable gaussian see for now. should look into it later and see if it's easier for the RL to train with gaussian see.
-    // if ( self().isGaussianSee() )
-    // {
-    //     M_noisy_observation = std::shared_ptr< const NoisyObservation >( new GaussianObservation( self() ) );
-    // }
-
-    float focus_point_x, focus_point_y;
-    from_polar(stadium->players.focus_dist[player_index], 
-        normalize_angle(stadium->players.angle_body_committed[player_index] + 
-            stadium->players.angle_neck_committed[player_index] + 
-            stadium->players.focus_dir[player_index]), &focus_point_x, &focus_point_y);
-    focus_point_x += stadium->players.pos_x[player_index];
-    focus_point_y += stadium->players.pos_y[player_index]; 
-    stadium->players.cached_focus_point_x[player_index] = focus_point_x;
-    stadium->players.cached_focus_point_y[player_index] = focus_point_y;
-
-    sendFlags(stadium, player_index);
-    sendBalls(stadium, player_index);
-    sendPlayers(stadium, player_index);
-    sendLines(stadium, player_index);
 }
 
 #pragma endregion
-
-PUF_FN void noise(float randp, float vel_x, float vel_y, unsigned int *seed, float *out_x, float *out_y) {
-    float maxrnd = randp * r(vel_x, vel_y);
-    from_polar(drand(seed, 0.0f, maxrnd), drand(seed, -MY_PIf, MY_PIf), out_x, out_y);
-}
 
 PUF_FN void nearestPost(float x, float y, const float size, float *center_x, float *center_y, float* radius) {
     float nearest_gpost_x, nearest_gpost_y;
@@ -1376,9 +711,119 @@ PUF_FN void penaltyWinner(Stadium *stadium, const Side side) {
 PUF_FN void changePlayMode(Stadium *stadium, const PlayMode pm, const Side pm_side) {
     stadium->playmode = pm;
     stadium->playmode_side = pm_side;
-    #if REFEREES_ENABLED
-    ref_playModeChange(stadium, pm);
-    #endif
+#if REFEREES_ENABLED
+    // ref_playModeChange(stadium, pm);
+#if OFFSIDE_REFEREE_ENABLED
+    // offside_ref_playModeChange
+    if (pm != PM_PlayOn)
+        stadium->offside_ref_offside_candidates_size = 0;
+#endif
+#if FREE_KICK_REFEREE_ENABLED
+    // free_kick_ref_playModeChange
+    if (pm != PM_PlayOn)
+        stadium->free_kick_ref_kick_taken = false;
+
+    if (pm == PM_KickOff
+        || pm == PM_KickIn
+        || pm == PM_FreeKick
+        || pm == PM_IndFreeKick
+        || pm == PM_CornerKick
+        || pm == PM_GoalKick)
+        ref_clearPlayersFromBall(stadium, (Side)(-stadium->playmode_side));
+    else if (pm == PM_Drop_Ball)
+        ref_clearPlayersFromBall(stadium, NEUTRAL);
+
+    if (pm == PM_GoalKick) {
+        stadium->free_kick_ref_timer = DROP_BALL_TIME;
+        if (stadium->playmode != PM_GoalKick)
+            stadium->free_kick_ref_goal_kick_count = 0;
+        else
+            stadium->free_kick_ref_goal_kick_count++;
+    }
+    else
+        stadium->free_kick_ref_goal_kick_count = 0;
+
+    switch(pm) {
+    case PM_KickOff:
+    case PM_KickIn:
+    case PM_FreeKick:
+    case PM_CornerKick:
+    case PM_IndFreeKick:
+        stadium->free_kick_ref_timer = DROP_BALL_TIME;
+        break;
+    case PM_GoalKick:
+        break;
+    default:
+        stadium->free_kick_ref_timer = -1;
+        break;
+    }
+
+    if (pm == PM_Free_Kick_Fault) {
+        stadium->ball_catcher_index = -1;
+        stadium->free_kick_ref_after_free_kick_fault_time = 0;
+    }
+#endif
+#if TOUCH_REFEREE_ENABLED
+    // touch_ref_playModeChange
+    if (pm != PM_PlayOn)
+        stadium->touch_ref_last_touched_index = -1;
+
+    if (pm == PM_IndFreeKick) {
+        stadium->touch_ref_last_indirect_kicker_index = -1;
+        stadium->touch_ref_indirect_mode = true;
+    }
+    else if (pm != PM_PlayOn && pm != PM_Drop_Ball) {
+        stadium->touch_ref_last_indirect_kicker_index = -1;
+        stadium->touch_ref_indirect_mode = false;
+    }
+#endif
+#if CATCH_REFEREE_ENABLED
+    // catch_ref_playModeChange
+    if (pm != PM_PlayOn) {
+        stadium->catch_ref_before_last_back_passer_index = -1;
+        stadium->catch_ref_last_back_passer_index = -1;
+    }
+
+    if (pm == PM_Back_Pass) {
+        stadium->ball_catcher_index = -1;
+        stadium->catch_ref_after_back_pass_time = 0;
+    }
+    else if (pm == PM_CatchFault) {
+        stadium->ball_catcher_index = -1;
+        stadium->catch_ref_after_catch_fault_time = 0;
+    }
+#endif
+#if FOUL_REFEREE_ENABLED
+    // foul_ref_playModeChange
+    if (pm == PM_Foul_Charge || pm == PM_Foul_Push)
+        stadium->foul_ref_after_foul_time = 0;
+#endif
+#if PENALTY_REFEREE_ENABLED
+    // penalty_ref_playModeChange
+    // if mode changes, reset the timer
+    if (!ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+    }
+    else {
+        if (pm == PM_PenaltySetup) {
+            stadium->penalty_ref_last_taker_index = -1;
+            stadium->penalty_ref_timer = PEN_SETUP_WAIT;
+        }
+        else if (pm == PM_PenaltyReady) {
+            stadium->penalty_ref_last_taker_index = -1;
+            stadium->penalty_ref_timer = PEN_READY_WAIT;
+        }
+        else if (pm == PM_PenaltyTaken) {
+            stadium->penalty_ref_timer = PEN_TAKEN_WAIT;
+        }
+        else if (pm == PM_PenaltyMiss || pm == PM_PenaltyScore) {
+            stadium->penalty_ref_last_taker_index = -1;
+            stadium->penalty_ref_timer = PEN_BEFORE_SETUP_WAIT;
+        }
+        else
+            stadium->penalty_ref_last_taker_index = -1;
+    }
+#endif
+#endif
 
     if (pm == PM_KickOff
         || pm == PM_KickIn
@@ -1440,61 +885,13 @@ PUF_FN void callHalfTime(Stadium *stadium, const Side kick_off_side, const int h
     // M_weather.halfTime();
 }
 
-PUF_FN void kickTaken(Stadium *stadium, int kicker_index, float accel_x, float accel_y) {
-    stadium->ball_catcher_index = -1;
-    stadium->ball_accel_x += accel_x;
-    stadium->ball_accel_y += accel_y;
-
-    #if REFEREES_ENABLED
-    const float accel_r = r(accel_x, accel_y);
-    ref_kickTaken(stadium, kicker_index, accel_r);
-    #endif
-}
-
-PUF_FN void tackleTaken(Stadium *stadium, int tackler_index, float accel_x, float accel_y, const bool foul) {
-    stadium->ball_catcher_index = -1;
-    stadium->ball_accel_x += accel_x;
-    stadium->ball_accel_y += accel_y;
-
-    #if REFEREES_ENABLED
-    const float accel_r = r(accel_x, accel_y);
-    ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-    #endif
-}
-
 PUF_FN void failedTackleTaken(Stadium *stadium, int tackler_index, const bool foul) {
     #if REFEREES_ENABLED
-    ref_failedTackleTaken(stadium, tackler_index, foul);
+    // ref_failedTackleTaken(stadium, tackler_index, foul);
+    #if OFFSIDE_REFEREE_ENABLED
+    // offside_ref_failedTackleTaken
+    offside_ref_checkIntentionalAction(stadium, tackler_index);
     #endif
-}
-
-PUF_FN void ballCaught(Stadium *stadium, int catcher_index) {
-    // mydiff
-    // if ( ! Referee::isPenaltyShootOut( playmode() ) )
-    // {
-    //     std::string msg = "goalie_catch_ball_";
-    //     msg += SideStr( catcher.side() );
-    //     sendRefereeAudio( msg.c_str() );
-    // }
-
-    collisions(stadium);
-
-    #if REFEREES_ENABLED
-    ref_ballTouched(stadium, catcher_index);
-    ref_ballCaught(stadium, catcher_index);
-    #endif
-
-    if (stadium->playmode == PM_FreeKick)
-        stadium->ball_catcher_index = catcher_index;
-}
-
-PUF_FN void ballPunched(Stadium *stadium, int catcher_index, float accel_x, float accel_y) {
-    stadium->ball_accel_x += accel_x;
-    stadium->ball_accel_y += accel_y;
-
-    #if REFEREES_ENABLED
-    ref_ballTouched(stadium, catcher_index);
-    ref_ballPunched(stadium, catcher_index);
     #endif
 }
 
@@ -1502,71 +899,6 @@ PUF_FN void setPlayerState(Stadium *stadium, int player_index, const int state) 
     if (!stadium->players.enable[player_index])
         return;
     stadium->players.state[player_index] |= state;
-}
-
-PUF_FN void punishFoulPlay(Stadium *stadium, int player_index) {
-    if (!stadium->players.enable[player_index])
-        return;
-    stadium->players.foul_count[player_index] += 1;
-}
-
-PUF_FN void player_disable(Stadium *stadium, int player_index) {
-    if (stadium->players.goalie[player_index] && stadium->ball_catcher_index == player_index)
-        stadium->ball_catcher_index = -1;
-
-    stadium->players.enable[player_index] = false;
-    int card = stadium->players.state[player_index];
-    card &= (STATE_YELLOW_CARD | STATE_RED_CARD);
-    stadium->players.state[player_index] = STATE_DISABLE;
-    stadium->players.state[player_index] |= card;
-    stadium->players.pos_x[player_index] = -(stadium->players.unum[player_index] * 3 * stadium->players.side[player_index]);
-    stadium->players.pos_y[player_index] = -PITCH_WIDTH / 2.0f - 3.0f;
-    stadium->players.vel_x[player_index] = 0.0f;
-    stadium->players.vel_y[player_index] = 0.0f;
-    stadium->players.accel_x[player_index] = 0.0f;
-    stadium->players.accel_y[player_index] = 0.0f;
-
-    // todo : need to figure out how to handle this
-    // option 1: move the player to the end of array and change the players_size to active_players_size and reduce it by one.
-    // cons: have to shift all the players after the disabled one to the left and then update all the indexes and pointers
-    // to the players array (e.g. touch_ref_last_indirect_kicker_index)
-    // option 2: have a active_players (initially copied from players array) and then remove the disabled player from it. 
-    // cons: do the pointers and indices point to active_players array or players array?
-    // cons: how does this work if we want to use SOA? (maybe add active and inactive arrays?)
-}
-
-PUF_FN void player_discard(Stadium *stadium, int player_index) {
-    if (stadium->players.state[player_index] & STATE_STAND ) {
-        player_disable(stadium, player_index);
-        if (!(stadium->players.state[player_index] & STATE_DISCARD))
-            stadium->players.state[player_index] |= STATE_DISCARD;
-        else
-            stadium->players.state[player_index] &= ~STATE_DISCARD;
-    }
-}
-
-PUF_FN void yellowCard(Stadium *stadium, int player_index) {
-    if (!stadium->players.enable[player_index])
-        return;
-    if (stadium->players.card_count[player_index] == 1) {
-        player_discard(stadium, player_index);
-        stadium->players.state[player_index] &= ~STATE_YELLOW_CARD;
-        stadium->players.state[player_index] |= STATE_RED_CARD;
-        stadium->players.card_count[player_index] = 2;
-    }
-    else {
-        stadium->players.state[player_index] |= STATE_YELLOW_CARD;
-        ++stadium->players.card_count[player_index];
-    }
-}
-
-PUF_FN void redCard(Stadium *stadium, int player_index) {
-    if (!stadium->players.enable[player_index])
-        return;
-    player_discard(stadium, player_index);
-    stadium->players.state[player_index] &= ~STATE_YELLOW_CARD;
-    stadium->players.state[player_index] |= STATE_RED_CARD;
-    stadium->players.card_count[player_index] = 2;
 }
 
 #if REFEREES_ENABLED
@@ -1919,12 +1251,6 @@ PUF_FN void ref_awardCornerKick(Stadium *stadium, const Side side, float x, floa
     ref_placeBallAndChangePlayMode(stadium, PM_CornerKick, side, side, x, new_y);
 }
 
-PUF_FN void ref_awardKickIn(Stadium *stadium, const Side side, float x, float y) {
-    stadium->ball_catcher_index = -1;
-    ref_truncateToPitch(&x, &y);
-    ref_placeBallAndChangePlayMode(stadium, PM_KickIn, side, side, x, y);
-}
-
 PUF_FN bool ref_crossGoalLine(Stadium *stadium, const Side side, float prev_ball_pos_x, float prev_ball_pos_y) {
     if (prev_ball_pos_x == stadium->ball_pos_x)
         // ball cannot have crossed gline
@@ -1966,199 +1292,7 @@ PUF_FN bool ref_crossGoalLine(Stadium *stadium, const Side side, float prev_ball
 
 #endif // REFEREES_ENABLED
 
-#if TIME_REFEREE_ENABLED
-
-PUF_FN void time_ref_analyse(Stadium *stadium) {
-    const PlayMode pm = stadium->playmode;
-    if (pm == PM_BeforeKickOff
-        || pm == PM_TimeOver
-        || pm == PM_AfterGoal
-        || pm == PM_OffSide
-        || pm == PM_Illegal_Defense
-        || pm == PM_Foul_Charge
-        || pm == PM_Foul_Push
-        || pm == PM_Back_Pass
-        || pm == PM_Free_Kick_Fault
-        || pm == PM_CatchFault)
-        return;
-
-    /* if a value of half_time is negative, then ignore time. */
-    if (HALF_TIME > 0) {
-        int normal_time = HALF_TIME * NR_NORMAL_HALFS;
-        int maximum_time = normal_time + EXTRA_HALF_TIME * NR_EXTRA_HALFS;
-
-        /* check for penalty shoot-outs, half_time and extra_time. */
-        if (stadium->time >= maximum_time) {
-            if (PENALTY_SHOOT_OUTS && stadium->team_left_points == stadium->team_right_points)
-                return; // handled by PenaltyRef
-            else {
-                // mydiff
-                // stadium.sendRefereeAudio( "time_up" );
-                changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-                return;
-            }
-        }
-        // overtime
-        else if (stadium->time >= normal_time) {
-            int extra_count = (stadium->time_ref_s_half_time_count + 1) - NR_NORMAL_HALFS;
-            if (!stadium->team_left_enabled || !stadium->team_right_enabled) {
-                // mydiff
-                // M_stadium.sendRefereeAudio( "time_up_without_a_team" );
-                changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-                return;
-            }
-            // when golden_goal is on,
-            //    referee always checks the score difference.
-            //    if score is different, the game is finished immediately.
-            else if (GOLDEN_GOAL && stadium->team_left_points != stadium->team_right_points) {
-                // mydiff
-                // M_stadium.sendRefereeAudio( "time_up" );
-                changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-                return;
-            }
-            // check half time in overtime
-            else if (stadium->time >= (normal_time + (EXTRA_HALF_TIME * extra_count))) {
-                // when normal halves have just finished (i.e. extra_count==0),
-                // referee always check the score difference.
-                if (extra_count == 0 && stadium->team_left_points != stadium->team_right_points) {
-                    // mydiff
-                    // M_stadium.sendRefereeAudio( "time_up" );
-                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-                }
-                // otherwise, the game is go into the overtime.
-                else {
-                    ++stadium->time_ref_s_half_time_count;
-                    // mydiff
-                    // M_stadium.sendRefereeAudio( "time_extended" );
-                    Side kick_off_side = (stadium->time_ref_s_half_time_count % 2 == 0 ? LEFT : RIGHT);
-                    callHalfTime(stadium, kick_off_side, stadium->time_ref_s_half_time_count);
-                    ref_placePlayersInTheirField(stadium);
-                }
-
-                return;
-            }
-        }
-        // if not in overtime, check whether halfTime() cycles have been passed
-        else if (stadium->time >= HALF_TIME * ( stadium->time_ref_s_half_time_count + 1 )) {
-            ++stadium->time_ref_s_half_time_count;
-            Side kick_off_side = (stadium->time_ref_s_half_time_count % 2 == 0 ? LEFT : RIGHT);
-            // mydiff
-            // M_stadium.sendRefereeAudio( "half_time" );
-            callHalfTime(stadium, kick_off_side, stadium->time_ref_s_half_time_count);
-            ref_placePlayersInTheirField(stadium);
-            return;
-        }
-    }
-}
-
-#endif // TIME_REFEREE_ENABLED
-
-#if BALL_STUCK_REFEREE_ENABLED
-
-PUF_FN void ball_stuck_ref_analyse(Stadium *stadium) {
-    if (BALL_STUCK_AREA <= 0.0f || DROP_BALL_TIME <= 0)
-        return;
-
-    if (stadium->playmode != PM_PlayOn) {
-        stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
-        stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
-        stadium->ball_stuck_ref_counter = 0;
-        return;
-    }
-
-    if (distance2(stadium->ball_pos_x, stadium->ball_pos_y, 
-        stadium->ball_stuck_ref_last_ball_pos_x, stadium->ball_stuck_ref_last_ball_pos_y) 
-        <= powf(BALL_STUCK_AREA, 2.0f)) {
-        stadium->ball_stuck_ref_counter += 1;
-        if (stadium->ball_stuck_ref_counter >= DROP_BALL_TIME) {
-            stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
-            stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
-            stadium->ball_stuck_ref_counter = 0;
-            ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
-        }
-    }
-    else {
-        stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
-        stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
-        stadium->ball_stuck_ref_counter = 0;
-    }
-}
-
-#endif // BALL_STUCK_REFEREE_ENABLED
-
 #if OFFSIDE_REFEREE_ENABLED
-
-PUF_FN void offside_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    if (pm != PM_PlayOn)
-        stadium->offside_ref_offside_candidates_size = 0;
-}
-
-PUF_FN void offside_ref_checkPlayerAfterOffside(Stadium *stadium) {
-    if (stadium->playmode != PM_OffSide || stadium->playmode_side == NEUTRAL)
-        return;
-
-    Side offsideside = NEUTRAL;
-    float center_x = 0.0f, center_y = 0.0f, size_x = 0.0f, size_y = 0.0f;
-    center_x = stadium->playmode_side * (-PITCH_LENGTH / 4.0f) + stadium->offside_ref_offside_pos_x / 2.0f;
-    size_x = PITCH_LENGTH / 2 + stadium->playmode_side * stadium->offside_ref_offside_pos_x;
-    size_y = PITCH_WIDTH;
-    offsideside = stadium->playmode_side;
-    const float c_center_x = stadium->offside_ref_offside_pos_x;
-    const float c_center_y = stadium->offside_ref_offside_pos_y;
-    const float c_radius = 2.5f;
-    const float left = center_x - size_x / 2.0f;
-    const float right = center_x + size_x / 2.0f;
-    const float top = center_y - size_y / 2.0f;
-    const float bottom = center_y + size_y / 2.0f;
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) continue;
-        if ( stadium->players.side[i] != offsideside ) continue;
-
-        if (distance(c_center_x, c_center_y, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius)
-            nearestEdgeCircle(c_center_x, c_center_y, c_radius, 
-                stadium->players.pos_x[i], stadium->players.pos_y[i], 
-                &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
-
-        if (!inArea(left, right, top, bottom, stadium->players.pos_x[i], stadium->players.pos_y[i])) {
-            float new_pos_x, new_pos_y;
-            nearestVEdge(left, right, top, bottom, 
-                stadium->players.pos_x[i], stadium->players.pos_y[i], &new_pos_x, &new_pos_y);
-            new_pos_x -= stadium->playmode_side * OFFSIDE_KICK_MARGIN;
-            stadium->players.pos_x[i] = new_pos_x;
-            stadium->players.pos_y[i] = new_pos_y;
-        }
-    }
-}
-
-PUF_FN void offside_ref_analyse(Stadium *stadium) {
-    if (!USE_OFFSIDE)
-        return;
-
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (stadium->playmode == PM_BeforeKickOff || stadium->playmode == PM_KickOff) {
-        if (KICK_OFF_OFFSIDE)
-            ref_placePlayersInTheirField(stadium);
-        return;
-    }
-
-    if (stadium->playmode == PM_OffSide) {
-        stadium->offside_ref_after_offside_time += 1;
-        if (stadium->offside_ref_after_offside_time > AFTER_OFFSIDE_WAIT - CLEAR_PLAYER_TIME)
-            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
-
-        offside_ref_checkPlayerAfterOffside(stadium);
-        if (stadium->offside_ref_after_offside_time > AFTER_OFFSIDE_WAIT)
-            changePlayMode(stadium, PM_FreeKick, -stadium->playmode_side);
-        return;
-    }
-
-    if (stadium->playmode != PM_PlayOn) {
-        stadium->offside_ref_offside_candidates_size = 0;
-        return;
-    }
-}
 
 PUF_FN void offside_ref_callOffside(Stadium *stadium) {
     if (ref_isPenaltyShootOut(stadium, NEUTRAL))
@@ -2344,10 +1478,6 @@ PUF_FN void offside_ref_setOffsideMark(Stadium *stadium, int kicker_index, const
     }
 }
 
-PUF_FN void offside_ref_ballTouched(Stadium *stadium, int player_index) {
-    offside_ref_setOffsideMark(stadium, player_index, 0.0f);
-}
-
 PUF_FN void offside_ref_checkIntentionalAction(Stadium *stadium, int kicker_index) {
     if (!USE_OFFSIDE)
         return;
@@ -2364,198 +1494,9 @@ PUF_FN void offside_ref_checkIntentionalAction(Stadium *stadium, int kicker_inde
     }
 }
 
-PUF_FN void offside_ref_failedKickTaken(Stadium *stadium, int kicker_index) {
-    offside_ref_checkIntentionalAction(stadium, kicker_index);
-}
-
-PUF_FN void offside_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
-    offside_ref_setOffsideMark(stadium, kicker_index, accel_r);
-}
-
-PUF_FN void offside_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    offside_ref_setOffsideMark(stadium, tackler_index, accel_r );
-}
-
-PUF_FN void offside_ref_failedTackleTaken(Stadium *stadium, int tackler_index, const bool foul) {
-    offside_ref_checkIntentionalAction(stadium, tackler_index );
-}
-
 #endif // OFFSIDE_REFEREE_ENABLED
 
 #if FREE_KICK_REFEREE_ENABLED
-
-PUF_FN bool free_kick_ref_goalKick(PlayMode pm) {
-    return pm == PM_GoalKick;
-}
-
-PUF_FN bool free_kick_ref_freeKick(PlayMode pm) {
-    switch(pm) {
-    case PM_KickOff:
-    case PM_KickIn:
-    case PM_FreeKick:
-    case PM_CornerKick:
-    case PM_IndFreeKick:
-        return true;
-    default:
-        return false;
-    }
-}
-
-PUF_FN void free_kick_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    if (pm != PM_PlayOn)
-        stadium->free_kick_ref_kick_taken = false;
-
-    if (pm == PM_KickOff
-        || pm == PM_KickIn
-        || pm == PM_FreeKick
-        || pm == PM_IndFreeKick
-        || pm == PM_CornerKick
-        || pm == PM_GoalKick)
-        ref_clearPlayersFromBall(stadium, (Side)(-stadium->playmode_side));
-    else if (pm == PM_Drop_Ball)
-        ref_clearPlayersFromBall(stadium, NEUTRAL);
-
-    if (free_kick_ref_goalKick(pm)) {
-        stadium->free_kick_ref_timer = DROP_BALL_TIME;
-        if (!free_kick_ref_goalKick(stadium->playmode))
-            stadium->free_kick_ref_goal_kick_count = 0;
-        else
-            stadium->free_kick_ref_goal_kick_count++;
-    }
-    else
-        stadium->free_kick_ref_goal_kick_count = 0;
-
-    if (free_kick_ref_freeKick(pm))
-        stadium->free_kick_ref_timer = DROP_BALL_TIME;
-
-    if (!free_kick_ref_freeKick(pm) && !free_kick_ref_goalKick(pm))
-        stadium->free_kick_ref_timer = -1;
-
-    if (pm == PM_Free_Kick_Fault) {
-        stadium->ball_catcher_index = -1;
-        stadium->free_kick_ref_after_free_kick_fault_time = 0;
-    }
-}
-
-PUF_FN void free_kick_ref_placePlayersForGoalkick(Stadium *stadium) {
-    Side oppside = (Side)(-stadium->playmode_side);
-    float p_area_left = stadium->playmode_side * (-PITCH_LENGTH / 2.0f + PENALTY_AREA_LENGTH / 2.0f) 
-        - (PENALTY_AREA_LENGTH + BALL_SIZE * 2.0f) / 2.0f;
-    float p_area_right = stadium->playmode_side * (-PITCH_LENGTH / 2.0f + PENALTY_AREA_LENGTH / 2.0f) 
-        + (PENALTY_AREA_LENGTH + BALL_SIZE * 2.0f) / 2.0f;
-    float p_area_bottom = (PENALTY_AREA_WIDTH + BALL_SIZE * 2.0f) / 2.0f;
-    float p_area_top = -p_area_bottom;
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) continue;
-        if (stadium->players.side[i] == oppside) {
-            const float size = stadium->players.size[i];
-            float expand_area_left = p_area_left - size;
-            float expand_area_right = p_area_right + size;
-            float expand_area_top = p_area_top - size;
-            float expand_area_bottom = p_area_bottom + size;
-
-            if (inArea(expand_area_left, expand_area_right, expand_area_top, expand_area_bottom, stadium->players.pos_x[i], stadium->players.pos_y[i])) {
-                float new_pos_x, new_pos_y;
-                nearestEdge(expand_area_left, expand_area_right, expand_area_top, expand_area_bottom, 
-                    stadium->players.pos_x[i], stadium->players.pos_y[i], &new_pos_x, &new_pos_y);
-                if (new_pos_x * oppside >= PITCH_LENGTH / 2.0f)
-                    new_pos_x = (PITCH_LENGTH / 2.0f - PENALTY_AREA_LENGTH - size) * oppside;
-
-                stadium->players.pos_x[i] = new_pos_x;
-                stadium->players.pos_y[i] = new_pos_y;
-            }
-        }
-    }
-}
-
-PUF_FN void free_kick_ref_analyse(Stadium *stadium) {
-    const PlayMode pm = stadium->playmode;
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (pm == PM_Free_Kick_Fault) {
-        stadium->free_kick_ref_after_free_kick_fault_time += 1;
-        if (stadium->free_kick_ref_after_free_kick_fault_time > AFTER_FREE_KICK_FAULT_WAIT - CLEAR_PLAYER_TIME)
-            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
-
-        if ( stadium->free_kick_ref_after_free_kick_fault_time > AFTER_FREE_KICK_FAULT_WAIT)
-            changePlayMode(stadium, PM_FreeKick, (Side)(-stadium->playmode_side));
-        
-        return;
-    }
-
-    if (pm == PM_Back_Pass || pm == PM_CatchFault)
-        // analyzed by CatchRef
-        return;
-
-    if (pm == PM_GoalKick) {
-        free_kick_ref_placePlayersForGoalkick(stadium);
-        placePlayersInField(stadium);
-        if (!ref_inPenaltyArea(NEUTRAL, stadium->ball_pos_x, stadium->ball_pos_y))
-            changePlayMode(stadium, PM_PlayOn, NEUTRAL);
-        else {
-            if (stadium->free_kick_ref_kick_taken && PROPER_GOAL_KICKS) {
-                if (r(stadium->ball_vel_x, stadium->ball_vel_y) < STOPPED_BALL_VEL) {
-                    if (stadium->free_kick_ref_goal_kick_count >= MAX_GOAL_KICKS)
-                        ref_awardFreeKick(stadium, (Side)(-stadium->players.side[stadium->free_kick_ref_kick_taker_index]),
-                            stadium->ball_pos_x, stadium->ball_pos_y);
-                    else
-                        ref_awardGoalKick(stadium, stadium->players.side[stadium->free_kick_ref_kick_taker_index], 
-                            stadium->ball_pos_x, stadium->ball_pos_y);
-                }
-            }
-            else {
-                if (stadium->free_kick_ref_timer > -1)
-                    stadium->free_kick_ref_timer--;
-
-                if (stadium->free_kick_ref_timer == 0)
-                    ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
-            }
-        }
-
-        return;
-    }
-
-    if (pm != PM_PlayOn
-        && pm != PM_BeforeKickOff
-        && pm != PM_TimeOver
-        && pm != PM_AfterGoal
-        && pm != PM_OffSide
-        && pm != PM_Illegal_Defense
-        && pm != PM_Foul_Charge
-        && pm != PM_Foul_Push
-        && pm != PM_Back_Pass
-        && pm != PM_Free_Kick_Fault
-        && pm != PM_CatchFault) {
-        if (stadium->ball_vel_x != 0.0f || stadium->ball_vel_y != 0.0f)
-            changePlayMode(stadium, PM_PlayOn, NEUTRAL);
-    }
-
-    placePlayersInField(stadium);
-    if (pm != PM_PlayOn
-        && pm != PM_TimeOver
-        && pm != PM_GoalKick
-        && pm != PM_OffSide
-        && pm != PM_Illegal_Defense
-        && pm != PM_Foul_Charge
-        && pm != PM_Foul_Push
-        && pm != PM_Back_Pass
-        && pm != PM_Free_Kick_Fault
-        && pm != PM_CatchFault)
-        ref_clearPlayersFromBall(stadium, (Side)(-stadium->kick_off_side));
-
-    if (pm == PM_KickOff
-        || pm == PM_KickIn
-        || pm == PM_FreeKick
-        || pm == PM_CornerKick
-        || pm == PM_IndFreeKick) {
-        if (stadium->free_kick_ref_timer > -1)
-            stadium->free_kick_ref_timer -= 1;
-
-        if (stadium->free_kick_ref_timer == 0)
-            ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
-    }
-}
 
 PUF_FN void free_kick_ref_callFreeKickFault(Stadium *stadium, Side side, float x, float y) {
     ref_truncateToPitch(&x, &y);
@@ -2565,35 +1506,12 @@ PUF_FN void free_kick_ref_callFreeKickFault(Stadium *stadium, Side side, float x
     stadium->free_kick_ref_after_free_kick_fault_time = 0;
 }
 
-PUF_FN void free_kick_ref_ballTouched(Stadium *stadium, int player_index) {
-    if (stadium->playmode == PM_GoalKick && stadium->players.side[player_index] != stadium->playmode_side) {
-        // opponent player kicks tha ball while ball is in penalty area.
-        ref_awardGoalKick(stadium, (Side)(-stadium->players.side[player_index]), stadium->ball_pos_x, stadium->ball_pos_y);
-        stadium->free_kick_ref_goal_kick_count = -1;
-        stadium->free_kick_ref_kick_taken = false;
-        return;
-    }
-
-    if (stadium->free_kick_ref_kick_taken) {
-        if ( player_index == stadium->free_kick_ref_kick_taker_index && FREE_KICK_FAULTS) {
-            if ( stadium->players.dash_count[stadium->free_kick_ref_kick_taker_index] > stadium->free_kick_ref_kick_taker_dashes ) {
-                setPlayerState(stadium, stadium->free_kick_ref_kick_taker_index, STATE_FREE_KICK_FAULT);
-                free_kick_ref_callFreeKickFault(stadium, stadium->players.side[stadium->free_kick_ref_kick_taker_index],
-                                   stadium->ball_pos_x, stadium->ball_pos_y);
-            }
-            /// else do nothing yet as the player just colided with the ball instead of dashing into it
-        }
-        else
-            stadium->free_kick_ref_kick_taken = false;
-    }
-}
-
 PUF_FN void free_kick_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
     if (ref_isPenaltyShootOut(stadium, NEUTRAL))
         return;
 
-    if (free_kick_ref_goalKick(stadium->playmode)) {
-        if (stadium->playmode == PM_GoalKick && stadium->players.side[kicker_index] != stadium->playmode_side) {
+    if (stadium->playmode == PM_GoalKick) {
+        if (stadium->players.side[kicker_index] != stadium->playmode_side) {
             // opponent player kicks tha ball while ball is in penalty areas.
             ref_awardGoalKick(stadium, (Side)(-stadium->players.side[kicker_index]), stadium->ball_pos_x, stadium->ball_pos_y);
             stadium->free_kick_ref_goal_kick_count = -1;
@@ -2651,181 +1569,9 @@ PUF_FN void free_kick_ref_kickTaken(Stadium *stadium, int kicker_index, const fl
     }
 }
 
-PUF_FN void free_kick_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    free_kick_ref_kickTaken(stadium, tackler_index, accel_r );
-}
-
 #endif // FREE_KICK_REFEREE_ENABLED
 
 #if TOUCH_REFEREE_ENABLED
-
-PUF_FN bool touch_ref_indirectFreeKick(const PlayMode pm){
-    switch(pm) {
-    case PM_IndFreeKick:
-        return true;
-    default:
-        return false;
-    }
-}
-
-PUF_FN void touch_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    if (pm != PM_PlayOn)
-        stadium->touch_ref_last_touched_index = -1;
-
-    if (touch_ref_indirectFreeKick(pm)) {
-        stadium->touch_ref_last_indirect_kicker_index = -1;
-        stadium->touch_ref_indirect_mode = true;
-    }
-    else if (pm != PM_PlayOn && pm != PM_Drop_Ball) {
-        stadium->touch_ref_last_indirect_kicker_index = -1;
-        stadium->touch_ref_indirect_mode = false;
-    }
-}
-
-PUF_FN bool touch_ref_checkGoal(Stadium *stadium) {
-    if (stadium->playmode == PM_AfterGoal || stadium->playmode == PM_TimeOver)
-        return false;
-
-    if (stadium->touch_ref_indirect_mode)
-        return false;
-
-    // FIFA rules:  Ball has to be completely outside of the pitch to be considered out
-    //    static RArea pt( PVector(0.0,0.0),
-    //                       PVector( ServerParam::PITCH_LENGTH
-    //                                + ServerParam::instance().ballSize() * 2,
-    //                                ServerParam::PITCH_WIDTH
-    //                                + ServerParam::instance().ballSize() * 2 ) );
-
-    if (fabsf(stadium->ball_pos_x) <= PITCH_LENGTH * 0.5 + BALL_SIZE)
-        return false;
-
-    if ((stadium->ball_catcher_index == -1 || stadium->players.side[stadium->ball_catcher_index] == LEFT)
-        && ref_crossGoalLine(stadium, LEFT, stadium->touch_ref_prev_ball_pos_x, stadium->touch_ref_prev_ball_pos_y)
-        && !ref_isPenaltyShootOut(stadium, NEUTRAL)) {
-        score(stadium, RIGHT);
-        // mydiff
-        // announceGoal( M_stadium.teamRight() );
-        stadium->touch_ref_after_goal_time = 0;
-        placeBall(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
-        if (HALF_TIME >= 0 && GOLDEN_GOAL && stadium->time >= HALF_TIME * NR_NORMAL_HALFS)
-            changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-        else
-            changePlayMode(stadium, PM_AfterGoal, RIGHT);
-        return true;
-    }
-    else if ((stadium->ball_catcher_index == -1 || stadium->players.side[stadium->ball_catcher_index] == RIGHT)
-        && ref_crossGoalLine(stadium, RIGHT, stadium->touch_ref_prev_ball_pos_x, stadium->touch_ref_prev_ball_pos_y)
-        && ! ref_isPenaltyShootOut(stadium, NEUTRAL)) {
-        score(stadium, LEFT);
-        // mydiff
-        // announceGoal( M_stadium.teamLeft() );
-        stadium->touch_ref_after_goal_time = 0;
-        placeBall(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
-        if (HALF_TIME >= 0 && GOLDEN_GOAL && stadium->time >= HALF_TIME * NR_NORMAL_HALFS)
-            changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-        else
-            changePlayMode(stadium, PM_AfterGoal, LEFT);
-        return true;
-    }
-
-    return false;
-}
-
-PUF_FN void touch_ref_analyse(Stadium *stadium) {
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (stadium->playmode == PM_AfterGoal) {
-        if (++stadium->touch_ref_after_goal_time > AFTER_GOAL_WAIT) {
-            ref_placeBallAndChangePlayMode(stadium, PM_KickOff, 
-                (Side)-stadium->playmode_side, (Side)-stadium->playmode_side, 0.0f, 0.0f);
-            ref_placePlayersInTheirField(stadium);
-        }
-        return;
-    }
-
-    if (touch_ref_checkGoal(stadium))
-        return;
-
-    if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver) {
-        if (fabsf(stadium->ball_pos_x) > PITCH_LENGTH * 0.5f + BALL_SIZE) {
-            // check for goal kick or corner kick
-            Side side = NEUTRAL;
-            if (stadium->touch_ref_last_touched_index != -1)
-                side = stadium->players.side[stadium->touch_ref_last_touched_index];
-
-            if (stadium->ball_pos_x > PITCH_LENGTH * 0.5f + BALL_SIZE) {
-                if (side == RIGHT)
-                    ref_awardCornerKick(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
-                else if (stadium->ball_catcher_index == -1)
-                    ref_awardGoalKick(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
-                else
-                    // the ball is caught and the goalie must have
-                    // moved to a position beyond the opponents goal
-                    // line.  Let the catch ref clean up the mess
-                    return;
-            }
-            else if (stadium->ball_pos_x < PITCH_LENGTH * 0.5f - BALL_SIZE) {
-                if (side == LEFT)
-                    ref_awardCornerKick(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
-                else if (stadium->ball_catcher_index == -1)
-                    ref_awardGoalKick(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
-                else
-                    // the ball is caught and the goalie must have
-                    // moved to a position beyond the opponents goal
-                    // line.  Let the catch ref clean up the mess
-                    return;
-            }
-        }
-        else if (fabsf(stadium->ball_pos_y) > PITCH_WIDTH * 0.5f + BALL_SIZE) {
-            // check for kick in.
-            Side side = NEUTRAL;
-            if (stadium->touch_ref_last_touched_index != -1)
-                side = stadium->players.side[stadium->touch_ref_last_touched_index];
-
-            if (side == NEUTRAL)
-                // somethings gone wrong but give a drop ball
-                ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
-            else
-                ref_awardKickIn(stadium, (Side)(-side), stadium->ball_pos_x, stadium->ball_pos_y);
-        }
-    }
-
-    stadium->touch_ref_prev_ball_pos_x = stadium->ball_pos_x;
-    stadium->touch_ref_prev_ball_pos_y = stadium->ball_pos_y;
-}
-
-PUF_FN void touch_ref_ballTouched(Stadium *stadium, int kicker_index) {
-    if ( fabsf( stadium->ball_pos_x )
-         <= PITCH_LENGTH * 0.5 + BALL_SIZE )
-    {
-        if ( stadium->playmode == PM_PlayOn
-             && stadium->touch_ref_last_indirect_kicker_index != -1
-             && kicker_index != stadium->touch_ref_last_indirect_kicker_index )
-        {
-            stadium->touch_ref_last_indirect_kicker_index = -1;
-            stadium->touch_ref_indirect_mode = false;
-        }
-
-        if ( stadium->touch_ref_indirect_mode )
-        {
-            stadium->touch_ref_last_indirect_kicker_index = kicker_index;
-        }
-
-        if ( stadium->touch_ref_last_touched_time == stadium->time
-             && stadium->touch_ref_last_touched_accel_r <= 0.0 )
-        {
-            stadium->touch_ref_last_touched_index = kicker_index;
-            stadium->touch_ref_last_touched_accel_r = 0.0;
-        }
-        else if ( stadium->touch_ref_last_touched_time < stadium->time )
-        {
-            stadium->touch_ref_last_touched_index = kicker_index;
-            stadium->touch_ref_last_touched_time = stadium->time;
-            stadium->touch_ref_last_touched_accel_r = 0.0;
-        }
-    }
-}
 
 PUF_FN void touch_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
     if (fabsf(stadium->ball_pos_x) <= PITCH_LENGTH * 0.5f + BALL_SIZE) {
@@ -2849,10 +1595,6 @@ PUF_FN void touch_ref_kickTaken(Stadium *stadium, int kicker_index, const float 
     }
 }
 
-PUF_FN void touch_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    touch_ref_kickTaken(stadium, tackler_index, accel_r );
-}
-
 #endif // TOUCH_REFEREE_ENABLED
 
 #if CATCH_REFEREE_ENABLED
@@ -2869,22 +1611,6 @@ PUF_FN void catch_ref_callBackPass(Stadium *stadium, const Side side) {
     stadium->catch_ref_after_back_pass_time = 0;
 }
 
-PUF_FN void catch_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    if (pm != PM_PlayOn) {
-        stadium->catch_ref_before_last_back_passer_index = -1;
-        stadium->catch_ref_last_back_passer_index = -1;
-    }
-
-    if (pm == PM_Back_Pass) {
-        stadium->ball_catcher_index = -1;
-        stadium->catch_ref_after_back_pass_time = 0;
-    }
-    else if (pm == PM_CatchFault) {
-        stadium->ball_catcher_index = -1;
-        stadium->catch_ref_after_catch_fault_time = 0;
-    }
-}
-
 PUF_FN void catch_ref_callCatchFault(Stadium *stadium, Side side, float x, float y) {
     ref_truncateToPitch(&x, &y);
     //pos = moveIntoPenalty( side, pos );
@@ -2892,58 +1618,6 @@ PUF_FN void catch_ref_callCatchFault(Stadium *stadium, Side side, float x, float
     stadium->ball_catcher_index = -1;
     ref_placeBallAndChangePlayMode(stadium, PM_CatchFault, (Side)side, (Side)-side, x, y);
     stadium->catch_ref_after_catch_fault_time = 0;
-}
-
-PUF_FN void catch_ref_analyse(Stadium *stadium) {
-    const PlayMode pm = stadium->playmode;
-    stadium->catch_ref_team_l_touched = false;
-    stadium->catch_ref_team_r_touched = false;
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (pm == PM_Back_Pass) {
-        ++stadium->catch_ref_after_back_pass_time;
-        //clearPlayersFromBall( LEFT );
-        if (stadium->catch_ref_after_back_pass_time > AFTER_BACKPASS_WAIT - CLEAR_PLAYER_TIME)
-            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
-
-        if (stadium->catch_ref_after_back_pass_time > AFTER_BACKPASS_WAIT)
-            //M_stadium.changePlayMode( PM_FreeKick_Right );
-            changePlayMode(stadium, PM_IndFreeKick, (Side)-stadium->playmode_side);
-        
-        return;
-    }
-
-    if (pm == PM_CatchFault) {
-        ++stadium->catch_ref_after_catch_fault_time;
-        //clearPlayersFromBall( LEFT );
-        if (stadium->catch_ref_after_catch_fault_time > AFTER_CATCH_FAULT_WAIT - CLEAR_PLAYER_TIME)
-            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
-
-        if (stadium->catch_ref_after_catch_fault_time > AFTER_CATCH_FAULT_WAIT)
-            //M_stadium.changePlayMode( PM_IndFreeKick_Right );
-            changePlayMode(stadium, PM_FreeKick, (Side)-stadium->playmode_side);
-
-        return;
-    }
-
-    if (stadium->ball_catcher_index != -1 && pm != PM_AfterGoal && pm != PM_TimeOver
-        && ! ref_inPenaltyArea(stadium->players.side[stadium->ball_catcher_index], stadium->ball_pos_x, stadium->ball_pos_y))
-        catch_ref_callCatchFault(stadium, stadium->players.side[stadium->ball_catcher_index], stadium->ball_pos_x, stadium->ball_pos_y);
-}
-
-PUF_FN void catch_ref_ballTouched(Stadium *stadium, int player_index) {
-    // If ball is not kicked, back pass violation is never taken.
-
-    if (stadium->players.side[player_index] == LEFT)
-        stadium->catch_ref_team_l_touched = true;
-    else if (stadium->players.side[player_index] == RIGHT)
-        stadium->catch_ref_team_r_touched = true;
-
-    if (stadium->catch_ref_team_l_touched && stadium->catch_ref_team_r_touched) {
-        stadium->catch_ref_before_last_back_passer_index = -1;
-        stadium->catch_ref_last_back_passer_index = -1;
-    }
 }
 
 PUF_FN void catch_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
@@ -2970,113 +1644,9 @@ PUF_FN void catch_ref_kickTaken(Stadium *stadium, int kicker_index, const float 
     }
 }
 
-PUF_FN void catch_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    catch_ref_kickTaken(stadium, tackler_index, accel_r );
-}
-
-PUF_FN void catch_ref_ballCaught(Stadium *stadium, int catcher_index) {
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    // check handling violation
-    if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver
-        && !ref_inPenaltyArea(stadium->players.side[catcher_index], stadium->ball_pos_x, stadium->ball_pos_y)) {
-        catch_ref_callCatchFault(stadium, stadium->players.side[catcher_index], stadium->ball_pos_x, stadium->ball_pos_y);
-        return;
-    }
-
-    // check backpass violation
-    if (BACK_PASSES
-        && stadium->playmode != PM_AfterGoal
-        && stadium->playmode != PM_TimeOver
-        && stadium->catch_ref_last_back_passer_index != -1
-        && stadium->players.side[stadium->catch_ref_last_back_passer_index] == stadium->players.side[catcher_index]) {
-        if (stadium->catch_ref_last_back_passer_index == catcher_index
-            && stadium->catch_ref_before_last_back_passer_index != -1
-            && stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[catcher_index]) {
-            // no backpass violation, if last kicker is goalie itself and before kicker is opponent
-        }
-        else if (stadium->time == stadium->catch_ref_last_back_passer_time
-            && (stadium->catch_ref_before_last_back_passer_index == -1
-                || stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[catcher_index])) {
-            // no backpass violation. kick and catch are taken simultaneously
-        }
-        else {
-            setPlayerState(stadium, stadium->catch_ref_last_back_passer_index, STATE_BACK_PASS);
-            catch_ref_callBackPass(stadium, stadium->players.side[catcher_index]);
-            return;
-        }
-    }
-
-    stadium->catch_ref_last_back_passer_index = -1;
-    stadium->catch_ref_before_last_back_passer_index = -1;
-    ref_awardFreeKick(stadium, stadium->players.side[catcher_index], stadium->ball_pos_x, stadium->ball_pos_y);
-}
-
-void catch_ref_ballPunched(Stadium *stadium, int catcher_index) {
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    // check handling violation
-    if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver
-        && !ref_inPenaltyArea(stadium->players.side[catcher_index], stadium->ball_pos_x, stadium->ball_pos_y)) {
-        catch_ref_callCatchFault(stadium, stadium->players.side[catcher_index], stadium->ball_pos_x, stadium->ball_pos_y);
-        return;
-    }
-
-    // check backpass violation
-    if (stadium->playmode != PM_AfterGoal
-        && stadium->playmode != PM_TimeOver
-        && stadium->time != stadium->catch_ref_last_back_passer_time
-        && stadium->catch_ref_last_back_passer_index != -1
-        && stadium->players.side[stadium->catch_ref_last_back_passer_index] == stadium->players.side[catcher_index]
-        && BACK_PASSES) {
-        if (stadium->catch_ref_last_back_passer_index == catcher_index
-            && stadium->catch_ref_before_last_back_passer_index != -1
-            && stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[catcher_index]) {
-            // no backpass violatoin, if last kicker is goalie itself and before kicker is opponent
-        }
-        else {
-            setPlayerState(stadium, stadium->catch_ref_last_back_passer_index, STATE_BACK_PASS);
-            catch_ref_callBackPass(stadium, stadium->players.side[catcher_index]);
-        }
-
-        return;
-    }
-
-    stadium->catch_ref_last_back_passer_index = -1;
-    stadium->catch_ref_before_last_back_passer_index = -1;
-}
-
 #endif // CATCH_REFEREE_ENABLED
 
 #if FOUL_REFEREE_ENABLED
-
-PUF_FN void foul_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    if (pm == PM_Foul_Charge || pm == PM_Foul_Push)
-        stadium->foul_ref_after_foul_time = 0;
-}
-
-PUF_FN void foul_ref_analyse(Stadium *stadium) {
-    const PlayMode pm = stadium->playmode;
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (pm == PM_Foul_Charge || pm == PM_Foul_Push) {
-        ++stadium->foul_ref_after_foul_time;
-        //clearPlayersFromBall( LEFT );
-        if (stadium->foul_ref_after_foul_time > AFTER_FOUL_WAIT - CLEAR_PLAYER_TIME)
-            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
-
-        if (stadium->foul_ref_after_foul_time > AFTER_FOUL_WAIT) {
-            if (ref_inPenaltyArea(stadium->playmode_side, stadium->ball_pos_x, stadium->ball_pos_y))
-                changePlayMode(stadium, PM_IndFreeKick, (Side)-stadium->playmode_side);
-            else
-                changePlayMode(stadium, PM_FreeKick, (Side)-stadium->playmode_side);
-        }
-        return;
-    }
-}
 
 PUF_FN void foul_ref_callFoul(Stadium *stadium, int tackler_index) {
     float pos_x = stadium->players.pos_x[tackler_index], pos_y = stadium->players.pos_y[tackler_index];
@@ -3086,62 +1656,15 @@ PUF_FN void foul_ref_callFoul(Stadium *stadium, int tackler_index) {
     ref_moveOutOfPenalty((Side)-stadium->players.side[tackler_index], &pos_x, &pos_y);
     ref_placeBallAndChangePlayMode(stadium, PM_Foul_Charge, (Side)stadium->players.side[tackler_index], 
         (Side)-stadium->players.side[tackler_index], pos_x, pos_y);
-    punishFoulPlay(stadium, tackler_index);
+    // punishFoulPlay(stadium, tackler_index);
+    if (stadium->players.enable[tackler_index])
+        stadium->players.foul_count[tackler_index] += 1;
     stadium->foul_ref_after_foul_time = 0;
 }
 
-PUF_FN void foul_ref_callYellowCard(Stadium *stadium, int tackler_index) {
-    foul_ref_callFoul(stadium, tackler_index);
-    yellowCard(stadium, tackler_index);
-}
-
-PUF_FN void foul_ref_callRedCard(Stadium *stadium, int tackler_index) {
-    foul_ref_callFoul(stadium, tackler_index);
-    redCard(stadium, tackler_index);
-}
-
-PUF_FN void foul_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    if (ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    bool detect_charge = false;
-    bool detect_yellow = false;
-    bool detect_red = false;
-    ref_checkFoul(stadium, tackler_index, foul, &detect_charge, &detect_yellow, &detect_red);
-    if (detect_red)
-        foul_ref_callRedCard(stadium, tackler_index);
-    else if (detect_yellow)
-        foul_ref_callYellowCard(stadium, tackler_index);
-    else if (detect_charge)
-        foul_ref_callFoul(stadium, tackler_index);
-}
 #endif // FOUL_REFEREE_ENABLED
 
 #if PENALTY_REFEREE_ENABLED
-
-PUF_FN void penalty_ref_playModeChange(Stadium *stadium, PlayMode pm) {
-    // if mode changes, reset the timer
-    if (!ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    if (pm == PM_PenaltySetup) {
-        stadium->penalty_ref_last_taker_index = -1;
-        stadium->penalty_ref_timer = PEN_SETUP_WAIT;
-    }
-    else if (pm == PM_PenaltyReady) {
-        stadium->penalty_ref_last_taker_index = -1;
-        stadium->penalty_ref_timer = PEN_READY_WAIT;
-    }
-    else if (pm == PM_PenaltyTaken) {
-        stadium->penalty_ref_timer = PEN_TAKEN_WAIT;
-    }
-    else if (pm == PM_PenaltyMiss || pm == PM_PenaltyScore) {
-        stadium->penalty_ref_last_taker_index = -1;
-        stadium->penalty_ref_timer = PEN_BEFORE_SETUP_WAIT;
-    }
-    else
-        stadium->penalty_ref_last_taker_index = -1;
-}
 
 PUF_FN void penalty_ref_penalty_init(Stadium *stadium) {
     // change the play mode such that the other side can take the penalty
@@ -3151,56 +1674,7 @@ PUF_FN void penalty_ref_penalty_init(Stadium *stadium) {
         NEUTRAL, -stadium->penalty_ref_pen_side * (PITCH_LENGTH / 2.0f - PEN_DIST_X), 0.0f);
 }
 
-PUF_FN void penalty_ref_startPenaltyShootout(Stadium *stadium) {
-    // if normal and extra time are over -> start the penalty procedure or quit
-    if ( stadium->penalty_ref_first_time
-         && PENALTY_SHOOT_OUTS
-         && stadium->playmode != PM_BeforeKickOff
-         && stadium->team_left_points == stadium->team_right_points
-         && ( ( HALF_TIME < 0
-                && NR_NORMAL_HALFS + NR_EXTRA_HALFS == 0 )
-              || ( HALF_TIME >= 0
-                   && ( stadium->time >=
-                        ( HALF_TIME * NR_NORMAL_HALFS
-                          + EXTRA_HALF_TIME * NR_EXTRA_HALFS ) ) )
-              )
-         )
-    {
-        if ( drand(&stadium->seed, 0, 1 ) < 0.5 )       // choose random side of the playfield
-        {
-            stadium->penalty_ref_pen_side = LEFT;            // and inform players
-        }
-        else
-        {
-            stadium->penalty_ref_pen_side = RIGHT;
-        }
-
-        stadium->ball_catcher_index = -1;
-        // mydiff
-        // M_stadium.sendRefereeAudio( stadium->penalty_ref_pen_side == LEFT
-        //                             ? "penalty_onfield_l"
-        //                             : "penalty_onfield_r" );
-
-        // choose at random who starts (note that in penalty_init, actually the
-        // opposite player is chosen since there the playMode changes)
-        stadium->penalty_ref_cur_pen_taker = ( drand(&stadium->seed, 0, 1 ) < 0.5 ) ? LEFT : RIGHT;
-
-        // place the goalkeeper of the opposite field close to the penalty goal
-        // otherwise it is hard to get there before pen_setup_wait cycles
-        Side side = ( stadium->penalty_ref_pen_side == LEFT ) ? RIGHT : LEFT;
-        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-            if (stadium->players.enable[i] && stadium->players.side[i] == side && stadium->players.goalie[i]) {
-                stadium->players.pos_x[i] = -stadium->penalty_ref_pen_side * (PITCH_LENGTH/2-10);
-                stadium->players.pos_y[i] = 10;
-            }
-        }
-
-        penalty_ref_penalty_init(stadium);
-        stadium->penalty_ref_first_time = false;
-    }
-}
-
-PUF_FN bool penalty_ref_penalty_check_players(Stadium *stadium, const Side side ) {
+PUF_FN bool penalty_ref_penalty_check_players(Stadium *stadium, const Side side) {
     PlayMode pm = stadium->playmode;
     int iOutsideCircle = 0;
     bool bCheck = true;
@@ -3288,127 +1762,123 @@ PUF_FN bool penalty_ref_penalty_check_players(Stadium *stadium, const Side side 
     return bCheck;
 }
 
-PUF_FN int penalty_ref_getCandidateTaker(Stadium *stadium) {
-    const int *sPenTaken = stadium->penalty_ref_cur_pen_taker == LEFT
-        ? stadium->penalty_ref_sLeftPenTaken
-        : stadium->penalty_ref_sRightPenTaken;
+PUF_FN void penalty_ref_penalty_place_all_players(Stadium *stadium, const Side side ) {
+    if (side == stadium->penalty_ref_cur_pen_taker) {
+        // penalty_ref_placeTakerTeamPlayers(stadium);
+        const bool bPenTaken = stadium->playmode == PM_PenaltyTaken;
+        // penalty_ref_getCandidateTaker(stadium)
+        int candidate_taker_index;
+        const int *sPenTaken = stadium->penalty_ref_cur_pen_taker == LEFT
+            ? stadium->penalty_ref_sLeftPenTaken
+            : stadium->penalty_ref_sRightPenTaken;
 
-    const int sPenTaken_size = stadium->penalty_ref_cur_pen_taker == LEFT
-        ? stadium->penalty_ref_sLeftPenTaken_size
-        : stadium->penalty_ref_sRightPenTaken_size;
+        const int sPenTaken_size = stadium->penalty_ref_cur_pen_taker == LEFT
+            ? stadium->penalty_ref_sLeftPenTaken_size
+            : stadium->penalty_ref_sRightPenTaken_size;
 
-    int candidate_index = -1;
-    int goalie_index = -1;
-    float min_dist2 = FLT_MAX;
+        int candidate_index = -1;
+        int goalie_index = -1;
+        float min_dist2 = FLT_MAX;
 
-    // first find the closest player to the ball
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) continue;
-        if (stadium->players.side[i] != stadium->penalty_ref_cur_pen_taker) 
-            continue;
+        // first find the closest player to the ball
+        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+            if (!stadium->players.enable[i]) continue;
+            if (stadium->players.side[i] != stadium->penalty_ref_cur_pen_taker) 
+                continue;
 
-        if (contain(sPenTaken, sPenTaken_size, stadium->players.unum[i]))
-            // players that have already taken a kick cannot be
-            // counted as a potential kicker.
-            continue;
+            if (contain(sPenTaken, sPenTaken_size, stadium->players.unum[i]))
+                // players that have already taken a kick cannot be
+                // counted as a potential kicker.
+                continue;
 
-        if (stadium->players.goalie[i]) {
-            goalie_index = i;
-            continue;
-        }
+            if (stadium->players.goalie[i]) {
+                goalie_index = i;
+                continue;
+            }
 
-        float d2 = distance2(stadium->players.pos_x[i], stadium->players.pos_y[i], stadium->ball_pos_x, stadium->ball_pos_y);
-        if(d2 < min_dist2) {
-            min_dist2 = d2;
-            candidate_index = i;
-        }
-    }
-
-    if (candidate_index == -1)
-        return goalie_index;
-
-    return candidate_index;
-}
-
-PUF_FN void penalty_ref_placeTakerTeamPlayers(Stadium *stadium) {
-    const bool bPenTaken = stadium->playmode == PM_PenaltyTaken;
-    const int taker_index = stadium->penalty_ref_last_taker_index != -1 
-        ? stadium->penalty_ref_last_taker_index 
-        : penalty_ref_getCandidateTaker(stadium) ;
-
-    const float goalie_wait_pos_x = -stadium->penalty_ref_pen_side * ( PITCH_LENGTH / 2.0f + 2.0f );
-    const float goalie_wait_pos_b_y = +25.0f;
-    const float goalie_wait_pos_t_y = -25.0f;
-
-    // then replace the players from the specified side
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) continue;
-
-        if ( stadium->players.side[i] != stadium->penalty_ref_cur_pen_taker ) continue;
-
-        if ( i == taker_index )
-        {
-            if ( ! bPenTaken
-                 && distance(stadium->players.pos_x[taker_index], stadium->players.pos_y[taker_index], stadium->ball_pos_x, stadium->ball_pos_y) > 2.0f )
-            {
-                float c_radius = 2.0f;
-                nearestEdgeCircle(stadium->ball_pos_x, stadium->ball_pos_y, c_radius, stadium->players.pos_x[taker_index], stadium->players.pos_y[taker_index], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+            float d2 = distance2(stadium->players.pos_x[i], stadium->players.pos_y[i], stadium->ball_pos_x, stadium->ball_pos_y);
+            if(d2 < min_dist2) {
+                min_dist2 = d2;
+                candidate_index = i;
             }
         }
+
+        if (candidate_index == -1)
+            candidate_taker_index = goalie_index;
         else
-        {
-            if ( stadium->players.goalie[i] )
+            candidate_taker_index = candidate_index;
+
+        const int taker_index = stadium->penalty_ref_last_taker_index != -1 
+            ? stadium->penalty_ref_last_taker_index 
+            : candidate_taker_index;
+
+        const float goalie_wait_pos_x = -stadium->penalty_ref_pen_side * ( PITCH_LENGTH / 2.0f + 2.0f );
+        const float goalie_wait_pos_b_y = +25.0f;
+        const float goalie_wait_pos_t_y = -25.0f;
+
+        // then replace the players from the specified side
+        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+            if (!stadium->players.enable[i]) continue;
+
+            if ( stadium->players.side[i] != stadium->penalty_ref_cur_pen_taker ) continue;
+
+            if ( i == taker_index )
             {
-                float c_center_y = stadium->players.pos_y[i] > 0.0f ? goalie_wait_pos_b_y : goalie_wait_pos_t_y;
-                float c_radius = 2.0f;
-                if (!(distance(goalie_wait_pos_x, c_center_y, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius))
-                    nearestEdgeCircle(goalie_wait_pos_x, c_center_y, c_radius, stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+                if ( ! bPenTaken
+                    && distance(stadium->players.pos_x[taker_index], stadium->players.pos_y[taker_index], stadium->ball_pos_x, stadium->ball_pos_y) > 2.0f )
+                {
+                    float c_radius = 2.0f;
+                    nearestEdgeCircle(stadium->ball_pos_x, stadium->ball_pos_y, c_radius, stadium->players.pos_x[taker_index], stadium->players.pos_y[taker_index], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+                }
             }
-            else // not goalie
+            else
             {
-                float c_radius = KICK_OFF_CLEAR_DISTANCE - stadium->players.size[i];
-                if (!(distance(0.0f, 0.0f, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius) )
-                    nearestEdgeCircle(0.0f, 0.0f, c_radius, stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
-            }
-        }
-    }
-}
-
-PUF_FN void penalty_ref_placeOtherTeamPlayers(Stadium *stadium) {
-    const bool bPenTaken = stadium->playmode == PM_PenaltyTaken;
-    const float goalie_line = stadium->penalty_ref_pen_side * (-PITCH_LENGTH/ 2.0f + PEN_MAX_GOALIE_DIST_X);
-
-    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
-        if (!stadium->players.enable[i]) continue;
-
-        if ( stadium->players.side[i] == stadium->penalty_ref_cur_pen_taker ) continue;
-
-        // only move goalie in case the penalty has not been started yet.
-        if (stadium->players.goalie[i]) {
-            if (!bPenTaken) {
-                if (stadium->penalty_ref_pen_side * (stadium->players.pos_x[i] - goalie_line) > 0.0f) {
-                    stadium->players.pos_x[i] = goalie_line - stadium->penalty_ref_pen_side * 1.5f;
-                    stadium->players.pos_y[i] = 0.0f;
+                if ( stadium->players.goalie[i] )
+                {
+                    float c_center_y = stadium->players.pos_y[i] > 0.0f ? goalie_wait_pos_b_y : goalie_wait_pos_t_y;
+                    float c_radius = 2.0f;
+                    if (!(distance(goalie_wait_pos_x, c_center_y, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius))
+                        nearestEdgeCircle(goalie_wait_pos_x, c_center_y, c_radius, stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+                }
+                else // not goalie
+                {
+                    float c_radius = KICK_OFF_CLEAR_DISTANCE - stadium->players.size[i];
+                    if (!(distance(0.0f, 0.0f, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius) )
+                        nearestEdgeCircle(0.0f, 0.0f, c_radius, stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
                 }
             }
         }
-        else { // not goalie
-            float c_radius = KICK_OFF_CLEAR_DISTANCE - stadium->players.size[i];
-            if (!(distance(0.0f, 0.0f, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius)) {
-                // place other players in circle in penalty area
-                //p->moveTo( PVector::fromPolar( 6.5, Deg2Rad( i*15 ) ) );
-                nearestEdgeCircle(0.0f, 0.0f, c_radius, 
-                    stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+    }
+    else { // other team
+        // penalty_ref_placeOtherTeamPlayers(stadium);
+        const bool bPenTaken = stadium->playmode == PM_PenaltyTaken;
+        const float goalie_line = stadium->penalty_ref_pen_side * (-PITCH_LENGTH/ 2.0f + PEN_MAX_GOALIE_DIST_X);
+
+        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+            if (!stadium->players.enable[i]) continue;
+
+            if ( stadium->players.side[i] == stadium->penalty_ref_cur_pen_taker ) continue;
+
+            // only move goalie in case the penalty has not been started yet.
+            if (stadium->players.goalie[i]) {
+                if (!bPenTaken) {
+                    if (stadium->penalty_ref_pen_side * (stadium->players.pos_x[i] - goalie_line) > 0.0f) {
+                        stadium->players.pos_x[i] = goalie_line - stadium->penalty_ref_pen_side * 1.5f;
+                        stadium->players.pos_y[i] = 0.0f;
+                    }
+                }
+            }
+            else { // not goalie
+                float c_radius = KICK_OFF_CLEAR_DISTANCE - stadium->players.size[i];
+                if (!(distance(0.0f, 0.0f, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius)) {
+                    // place other players in circle in penalty area
+                    //p->moveTo( PVector::fromPolar( 6.5, Deg2Rad( i*15 ) ) );
+                    nearestEdgeCircle(0.0f, 0.0f, c_radius, 
+                        stadium->players.pos_x[i], stadium->players.pos_y[i], &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+                }
             }
         }
     }
-}
-
-PUF_FN void penalty_ref_penalty_place_all_players(Stadium *stadium, const Side side ) {
-    if (side == stadium->penalty_ref_cur_pen_taker)
-        penalty_ref_placeTakerTeamPlayers(stadium);
-    else // other team
-        penalty_ref_placeOtherTeamPlayers(stadium);
 }
 
 PUF_FN void penalty_ref_penalty_check_score(Stadium *stadium) {
@@ -3524,116 +1994,6 @@ PUF_FN void penalty_ref_penalty_foul(Stadium *stadium, const Side side) {
         penalty_ref_penalty_score(stadium, -side);
 }
 
-PUF_FN void penalty_ref_handleTimeout(Stadium *stadium, bool left_move_check, bool right_move_check) {
-    const PlayMode pm = stadium->playmode;
-
-    // when setup has finished and still players are positioned incorrectly
-    // replace them and go to ready mode.
-    if (PEN_COACH_MOVES_PLAYERS && pm == PM_PenaltySetup) {
-        if (!left_move_check)
-            penalty_ref_penalty_place_all_players(stadium, LEFT);
-
-        if (!right_move_check)
-            penalty_ref_penalty_place_all_players(stadium, RIGHT);
-
-        left_move_check = right_move_check = true;
-    }
-
-
-    if (pm == PM_PenaltyMiss || pm == PM_PenaltyScore)
-        penalty_ref_penalty_init(stadium);
-    else if (left_move_check && right_move_check) {
-        if (pm == PM_PenaltySetup)
-            changePlayMode(stadium, PM_PenaltyReady, stadium->playmode_side);
-        // time elapsed -> missed goal
-        else if (pm == PM_PenaltyTaken || pm == PM_PenaltyReady)
-            penalty_ref_penalty_miss(stadium, stadium->playmode_side);
-    }
-    // if incorrect positioned , place them correctly
-    else if (stadium->penalty_ref_cur_pen_taker == LEFT)
-        penalty_ref_penalty_foul(stadium, (left_move_check == false) ? LEFT : RIGHT);
-    else if (stadium->penalty_ref_cur_pen_taker == RIGHT)
-        penalty_ref_penalty_foul(stadium, (right_move_check == false) ? RIGHT : LEFT);
-}
-
-PUF_FN void penalty_ref_handleTimer(Stadium *stadium, const bool left_move_check, const bool right_move_check) {
-    const PlayMode pm = stadium->playmode;
-    --stadium->penalty_ref_timer;
-    if (pm == PM_PenaltyScore || pm == PM_PenaltyMiss) {
-        // freeze the ball
-        placeBall(stadium, stadium->penalty_ref_cur_pen_taker, stadium->ball_pos_x, stadium->ball_pos_y);
-        return;
-    }
-
-    if (left_move_check && right_move_check) {
-        // if ball crossed goalline, process goal and set ball on goalline
-        if (ref_crossGoalLine(stadium, stadium->penalty_ref_pen_side, 
-            stadium->penalty_ref_prev_ball_pos_x, stadium->penalty_ref_prev_ball_pos_y)) {
-            if (pm == PM_PenaltyTaken)
-                penalty_ref_penalty_score(stadium, stadium->playmode_side);
-            // freeze the ball at the current position.
-            placeBall(stadium, stadium->penalty_ref_pen_side, stadium->ball_pos_x, stadium->ball_pos_y);
-        }
-        else if (fabs(stadium->ball_pos_x) > PITCH_LENGTH * 0.5f + BALL_SIZE 
-            || fabs(stadium->ball_pos_y) > PITCH_WIDTH * 0.5f + BALL_SIZE) {
-            placeBall(stadium, stadium->penalty_ref_pen_side, stadium->ball_pos_x, stadium->ball_pos_y);
-            if (pm == PM_PenaltyTaken)
-                penalty_ref_penalty_miss(stadium, stadium->playmode_side);
-        }
-    }
-    // if someone makes foul and we are not in setup -> replace the players
-    else if (pm == PM_PenaltyReady || pm == PM_PenaltyTaken) {
-        if (PEN_COACH_MOVES_PLAYERS) {
-            if (left_move_check == false)
-                penalty_ref_penalty_place_all_players(stadium, LEFT);
-            if (right_move_check == false)
-                penalty_ref_penalty_place_all_players(stadium, RIGHT);
-        }
-        else if (stadium->penalty_ref_cur_pen_taker == LEFT)
-            penalty_ref_penalty_foul(stadium, (left_move_check == false) ? LEFT : RIGHT);
-        else if (stadium->penalty_ref_cur_pen_taker == RIGHT)
-            penalty_ref_penalty_foul(stadium, (right_move_check == false) ? RIGHT : LEFT);
-    }
-}
-
-PUF_FN void penalty_ref_analyse(Stadium *stadium) {
-    penalty_ref_startPenaltyShootout(stadium);
-    if (!ref_isPenaltyShootOut( stadium, NEUTRAL))
-        return;
-
-    if ( stadium->penalty_ref_timeover ) {
-        changePlayMode(stadium, PM_TimeOver, NEUTRAL);
-        return;
-    }
-
-    const PlayMode pm = stadium->playmode;
-    bool bCheckLeft  = penalty_ref_penalty_check_players(stadium, LEFT);
-    bool bCheckRight = penalty_ref_penalty_check_players(stadium, RIGHT);
-
-    // if ready or taken make sure all players keep well-positioned
-    if (PEN_COACH_MOVES_PLAYERS && (pm == PM_PenaltyReady || pm == PM_PenaltyTaken)) {
-        if (!bCheckLeft)
-            penalty_ref_penalty_place_all_players(stadium, LEFT);
-
-        if (!bCheckRight) 
-            penalty_ref_penalty_place_all_players(stadium, RIGHT);
-
-        bCheckLeft = bCheckRight = true;
-    }
-
-    if (stadium->penalty_ref_timer < 0)
-    {
-        // std::cerr << "(PenaltyRef::analyse) timer cannot be negative?" << std::endl;
-    }
-    else if (stadium->penalty_ref_timer == 0)
-        penalty_ref_handleTimeout(stadium, bCheckLeft, bCheckRight);
-    else // M_timer > 0
-        penalty_ref_handleTimer(stadium, bCheckLeft, bCheckRight);
-
-    stadium->penalty_ref_prev_ball_pos_x = stadium->ball_pos_x;
-    stadium->penalty_ref_prev_ball_pos_y = stadium->ball_pos_y;
-}
-
 PUF_FN void penalty_ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
     if (!ref_isPenaltyShootOut(stadium, NEUTRAL))
         return;
@@ -3686,30 +2046,6 @@ PUF_FN void penalty_ref_kickTaken(Stadium *stadium, int kicker_index, const floa
         placeBall(stadium, stadium->penalty_ref_pen_side, stadium->ball_pos_x, stadium->ball_pos_y);
 }
 
-PUF_FN void penalty_ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-    if (!ref_isPenaltyShootOut(stadium, NEUTRAL))
-        return;
-
-    const PlayMode pm = stadium->playmode;
-    if (pm == PM_PenaltyMiss || pm == PM_PenaltyScore)
-	    return;
-
-    bool detect_charge = false;
-    bool detect_yellow = false;
-    bool detect_red = false;
-
-    ref_checkFoul(stadium, tackler_index, foul, &detect_charge, &detect_yellow, &detect_red);
-
-    if (detect_charge || detect_yellow || detect_red) {
-        if (stadium->players.side[tackler_index] == stadium->penalty_ref_cur_pen_taker)
-            penalty_ref_penalty_foul(stadium, stadium->penalty_ref_cur_pen_taker);
-        else
-            penalty_ref_penalty_foul(stadium, -stadium->penalty_ref_cur_pen_taker);
-    }
-    else
-        penalty_ref_kickTaken(stadium, tackler_index, accel_r);
-}
-
 void penalty_ref_ballCaught(Stadium *stadium, int catcher_index) {
     if (!ref_isPenaltyShootOut(stadium, NEUTRAL))
         return;
@@ -3752,84 +2088,675 @@ void penalty_ref_ballCaught(Stadium *stadium, int catcher_index) {
     //M_stadium.ball().vel.x = M_stadium.ball().vel.y = 0;
 }
 
-
-void penalty_ref_ballPunched(Stadium *stadium, int catcher_index) {
-    penalty_ref_ballCaught(stadium, catcher_index);
-}
-
 #endif // PENALTY_REFEREE_ENABLED
 
 #if REFEREES_ENABLED
 
-PUF_FN void ref_playModeChange(Stadium *stadium, PlayMode pm) {
-#if OFFSIDE_REFEREE_ENABLED
-    offside_ref_playModeChange(stadium, pm);
-#endif
-#if FREE_KICK_REFEREE_ENABLED
-    free_kick_ref_playModeChange(stadium, pm);
-#endif
-#if TOUCH_REFEREE_ENABLED
-    touch_ref_playModeChange(stadium, pm);
-#endif
-#if CATCH_REFEREE_ENABLED
-    catch_ref_playModeChange(stadium, pm);
-#endif
-#if FOUL_REFEREE_ENABLED
-    foul_ref_playModeChange(stadium, pm);
-#endif
-#if PENALTY_REFEREE_ENABLED
-    penalty_ref_playModeChange(stadium, pm);
-#endif
-}
-
 PUF_FN void ref_analyse(Stadium *stadium) {
+    PlayMode pm;
 #if TIME_REFEREE_ENABLED
-    time_ref_analyse(stadium);
+    // time_ref_analyse
+    pm = stadium->playmode;
+    if (!(pm == PM_BeforeKickOff
+        || pm == PM_TimeOver
+        || pm == PM_AfterGoal
+        || pm == PM_OffSide
+        || pm == PM_Illegal_Defense
+        || pm == PM_Foul_Charge
+        || pm == PM_Foul_Push
+        || pm == PM_Back_Pass
+        || pm == PM_Free_Kick_Fault
+        || pm == PM_CatchFault)) {
+        /* if a value of half_time is negative, then ignore time. */
+        if (HALF_TIME > 0) {
+            int normal_time = HALF_TIME * NR_NORMAL_HALFS;
+            int maximum_time = normal_time + EXTRA_HALF_TIME * NR_EXTRA_HALFS;
+
+            /* check for penalty shoot-outs, half_time and extra_time. */
+            if (stadium->time >= maximum_time) {
+                if (PENALTY_SHOOT_OUTS && stadium->team_left_points == stadium->team_right_points) {
+                    // handled by PenaltyRef
+                }
+                else {
+                    // mydiff
+                    // stadium.sendRefereeAudio( "time_up" );
+                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                }
+            }
+            // overtime
+            else if (stadium->time >= normal_time) {
+                int extra_count = (stadium->time_ref_s_half_time_count + 1) - NR_NORMAL_HALFS;
+                if (!stadium->team_left_enabled || !stadium->team_right_enabled) {
+                    // mydiff
+                    // M_stadium.sendRefereeAudio( "time_up_without_a_team" );
+                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                }
+                // when golden_goal is on,
+                //    referee always checks the score difference.
+                //    if score is different, the game is finished immediately.
+                else if (GOLDEN_GOAL && stadium->team_left_points != stadium->team_right_points) {
+                    // mydiff
+                    // M_stadium.sendRefereeAudio( "time_up" );
+                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                }
+                // check half time in overtime
+                else if (stadium->time >= (normal_time + (EXTRA_HALF_TIME * extra_count))) {
+                    // when normal halves have just finished (i.e. extra_count==0),
+                    // referee always check the score difference.
+                    if (extra_count == 0 && stadium->team_left_points != stadium->team_right_points) {
+                        // mydiff
+                        // M_stadium.sendRefereeAudio( "time_up" );
+                        changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                    }
+                    // otherwise, the game is go into the overtime.
+                    else {
+                        ++stadium->time_ref_s_half_time_count;
+                        // mydiff
+                        // M_stadium.sendRefereeAudio( "time_extended" );
+                        Side kick_off_side = (stadium->time_ref_s_half_time_count % 2 == 0 ? LEFT : RIGHT);
+                        callHalfTime(stadium, kick_off_side, stadium->time_ref_s_half_time_count);
+                        ref_placePlayersInTheirField(stadium);
+                    }
+                }
+            }
+            // if not in overtime, check whether halfTime() cycles have been passed
+            else if (stadium->time >= HALF_TIME * ( stadium->time_ref_s_half_time_count + 1 )) {
+                ++stadium->time_ref_s_half_time_count;
+                Side kick_off_side = (stadium->time_ref_s_half_time_count % 2 == 0 ? LEFT : RIGHT);
+                // mydiff
+                // M_stadium.sendRefereeAudio( "half_time" );
+                callHalfTime(stadium, kick_off_side, stadium->time_ref_s_half_time_count);
+                ref_placePlayersInTheirField(stadium);
+            }
+        }
+    }
 #endif
 #if BALL_STUCK_REFEREE_ENABLED
-    ball_stuck_ref_analyse(stadium);
+    // ball_stuck_ref_analyse
+    if (!(BALL_STUCK_AREA <= 0.0f || DROP_BALL_TIME <= 0)) {
+        if (stadium->playmode != PM_PlayOn) {
+            stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
+            stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
+            stadium->ball_stuck_ref_counter = 0;
+        }
+        else {
+            if (distance2(stadium->ball_pos_x, stadium->ball_pos_y, 
+                stadium->ball_stuck_ref_last_ball_pos_x, stadium->ball_stuck_ref_last_ball_pos_y) 
+                <= powf(BALL_STUCK_AREA, 2.0f)) {
+                stadium->ball_stuck_ref_counter += 1;
+                if (stadium->ball_stuck_ref_counter >= DROP_BALL_TIME) {
+                    stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
+                    stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
+                    stadium->ball_stuck_ref_counter = 0;
+                    ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
+                }
+            }
+            else {
+                stadium->ball_stuck_ref_last_ball_pos_x = stadium->ball_pos_x;
+                stadium->ball_stuck_ref_last_ball_pos_y = stadium->ball_pos_y;
+                stadium->ball_stuck_ref_counter = 0;
+            }
+        }
+    }
 #endif
 #if OFFSIDE_REFEREE_ENABLED
-    offside_ref_analyse(stadium);
+    // offside_ref_analyse
+    if (USE_OFFSIDE && !ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+        if (stadium->playmode == PM_BeforeKickOff || stadium->playmode == PM_KickOff) {
+            if (KICK_OFF_OFFSIDE)
+                ref_placePlayersInTheirField(stadium);
+        }
+        else if (stadium->playmode == PM_OffSide) {
+            stadium->offside_ref_after_offside_time += 1;
+            if (stadium->offside_ref_after_offside_time > AFTER_OFFSIDE_WAIT - CLEAR_PLAYER_TIME)
+                ref_clearPlayersFromBall(stadium, stadium->playmode_side);
+
+            // offside_ref_checkPlayerAfterOffside(stadium);
+            if (!(stadium->playmode != PM_OffSide || stadium->playmode_side == NEUTRAL)) {
+                Side offsideside = NEUTRAL;
+                float center_x = 0.0f, center_y = 0.0f, size_x = 0.0f, size_y = 0.0f;
+                center_x = stadium->playmode_side * (-PITCH_LENGTH / 4.0f) + stadium->offside_ref_offside_pos_x / 2.0f;
+                size_x = PITCH_LENGTH / 2 + stadium->playmode_side * stadium->offside_ref_offside_pos_x;
+                size_y = PITCH_WIDTH;
+                offsideside = stadium->playmode_side;
+                const float c_center_x = stadium->offside_ref_offside_pos_x;
+                const float c_center_y = stadium->offside_ref_offside_pos_y;
+                const float c_radius = 2.5f;
+                const float left = center_x - size_x / 2.0f;
+                const float right = center_x + size_x / 2.0f;
+                const float top = center_y - size_y / 2.0f;
+                const float bottom = center_y + size_y / 2.0f;
+                for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+                    if (!stadium->players.enable[i]) continue;
+                    if ( stadium->players.side[i] != offsideside ) continue;
+
+                    if (distance(c_center_x, c_center_y, stadium->players.pos_x[i], stadium->players.pos_y[i]) <= c_radius)
+                        nearestEdgeCircle(c_center_x, c_center_y, c_radius, 
+                            stadium->players.pos_x[i], stadium->players.pos_y[i], 
+                            &stadium->players.pos_x[i], &stadium->players.pos_y[i]);
+
+                    if (!inArea(left, right, top, bottom, stadium->players.pos_x[i], stadium->players.pos_y[i])) {
+                        float new_pos_x, new_pos_y;
+                        nearestVEdge(left, right, top, bottom, 
+                            stadium->players.pos_x[i], stadium->players.pos_y[i], &new_pos_x, &new_pos_y);
+                        new_pos_x -= stadium->playmode_side * OFFSIDE_KICK_MARGIN;
+                        stadium->players.pos_x[i] = new_pos_x;
+                        stadium->players.pos_y[i] = new_pos_y;
+                    }
+                }
+                if (stadium->offside_ref_after_offside_time > AFTER_OFFSIDE_WAIT)
+                    changePlayMode(stadium, PM_FreeKick, -stadium->playmode_side);
+            }
+        }
+        else if (stadium->playmode != PM_PlayOn) {
+            stadium->offside_ref_offside_candidates_size = 0;
+        }
+    }
 #endif
 #if FREE_KICK_REFEREE_ENABLED
-    free_kick_ref_analyse(stadium);
+    // free_kick_ref_analyse
+    pm = stadium->playmode;
+    if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+    }
+    else if (pm == PM_Free_Kick_Fault) {
+        stadium->free_kick_ref_after_free_kick_fault_time += 1;
+        if (stadium->free_kick_ref_after_free_kick_fault_time > AFTER_FREE_KICK_FAULT_WAIT - CLEAR_PLAYER_TIME)
+            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
+
+        if ( stadium->free_kick_ref_after_free_kick_fault_time > AFTER_FREE_KICK_FAULT_WAIT)
+            changePlayMode(stadium, PM_FreeKick, (Side)(-stadium->playmode_side));
+    }
+    else if (pm == PM_Back_Pass || pm == PM_CatchFault) {
+        // analyzed by CatchRef
+    }
+    else if (pm == PM_GoalKick) {
+        // free_kick_ref_placePlayersForGoalkick(stadium);
+        Side oppside = (Side)(-stadium->playmode_side);
+        float p_area_left = stadium->playmode_side * (-PITCH_LENGTH / 2.0f + PENALTY_AREA_LENGTH / 2.0f) 
+            - (PENALTY_AREA_LENGTH + BALL_SIZE * 2.0f) / 2.0f;
+        float p_area_right = stadium->playmode_side * (-PITCH_LENGTH / 2.0f + PENALTY_AREA_LENGTH / 2.0f) 
+            + (PENALTY_AREA_LENGTH + BALL_SIZE * 2.0f) / 2.0f;
+        float p_area_bottom = (PENALTY_AREA_WIDTH + BALL_SIZE * 2.0f) / 2.0f;
+        float p_area_top = -p_area_bottom;
+        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+            if (!stadium->players.enable[i]) continue;
+            if (stadium->players.side[i] == oppside) {
+                const float size = stadium->players.size[i];
+                float expand_area_left = p_area_left - size;
+                float expand_area_right = p_area_right + size;
+                float expand_area_top = p_area_top - size;
+                float expand_area_bottom = p_area_bottom + size;
+
+                if (inArea(expand_area_left, expand_area_right, expand_area_top, expand_area_bottom, stadium->players.pos_x[i], stadium->players.pos_y[i])) {
+                    float new_pos_x, new_pos_y;
+                    nearestEdge(expand_area_left, expand_area_right, expand_area_top, expand_area_bottom, 
+                        stadium->players.pos_x[i], stadium->players.pos_y[i], &new_pos_x, &new_pos_y);
+                    if (new_pos_x * oppside >= PITCH_LENGTH / 2.0f)
+                        new_pos_x = (PITCH_LENGTH / 2.0f - PENALTY_AREA_LENGTH - size) * oppside;
+
+                    stadium->players.pos_x[i] = new_pos_x;
+                    stadium->players.pos_y[i] = new_pos_y;
+                }
+            }
+        }
+        placePlayersInField(stadium);
+        if (!ref_inPenaltyArea(NEUTRAL, stadium->ball_pos_x, stadium->ball_pos_y))
+            changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+        else {
+            if (stadium->free_kick_ref_kick_taken && PROPER_GOAL_KICKS) {
+                if (r(stadium->ball_vel_x, stadium->ball_vel_y) < STOPPED_BALL_VEL) {
+                    if (stadium->free_kick_ref_goal_kick_count >= MAX_GOAL_KICKS)
+                        ref_awardFreeKick(stadium, (Side)(-stadium->players.side[stadium->free_kick_ref_kick_taker_index]),
+                            stadium->ball_pos_x, stadium->ball_pos_y);
+                    else
+                        ref_awardGoalKick(stadium, stadium->players.side[stadium->free_kick_ref_kick_taker_index], 
+                            stadium->ball_pos_x, stadium->ball_pos_y);
+                }
+            }
+            else {
+                if (stadium->free_kick_ref_timer > -1)
+                    stadium->free_kick_ref_timer--;
+
+                if (stadium->free_kick_ref_timer == 0)
+                    ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
+            }
+        }
+    }
+    else {
+        if (pm != PM_PlayOn
+            && pm != PM_BeforeKickOff
+            && pm != PM_TimeOver
+            && pm != PM_AfterGoal
+            && pm != PM_OffSide
+            && pm != PM_Illegal_Defense
+            && pm != PM_Foul_Charge
+            && pm != PM_Foul_Push
+            && pm != PM_Back_Pass
+            && pm != PM_Free_Kick_Fault
+            && pm != PM_CatchFault) {
+            if (stadium->ball_vel_x != 0.0f || stadium->ball_vel_y != 0.0f)
+                changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+        }
+
+        placePlayersInField(stadium);
+        if (pm != PM_PlayOn
+            && pm != PM_TimeOver
+            && pm != PM_GoalKick
+            && pm != PM_OffSide
+            && pm != PM_Illegal_Defense
+            && pm != PM_Foul_Charge
+            && pm != PM_Foul_Push
+            && pm != PM_Back_Pass
+            && pm != PM_Free_Kick_Fault
+            && pm != PM_CatchFault)
+            ref_clearPlayersFromBall(stadium, (Side)(-stadium->kick_off_side));
+
+        if (pm == PM_KickOff
+            || pm == PM_KickIn
+            || pm == PM_FreeKick
+            || pm == PM_CornerKick
+            || pm == PM_IndFreeKick) {
+            if (stadium->free_kick_ref_timer > -1)
+                stadium->free_kick_ref_timer -= 1;
+
+            if (stadium->free_kick_ref_timer == 0)
+                ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
+        }
+    }
 #endif
 #if TOUCH_REFEREE_ENABLED
-    touch_ref_analyse(stadium);
+    // touch_ref_analyse
+    if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+    }
+    else if (stadium->playmode == PM_AfterGoal) {
+        if (++stadium->touch_ref_after_goal_time > AFTER_GOAL_WAIT) {
+            ref_placeBallAndChangePlayMode(stadium, PM_KickOff, 
+                (Side)-stadium->playmode_side, (Side)-stadium->playmode_side, 0.0f, 0.0f);
+            ref_placePlayersInTheirField(stadium);
+        }
+    }
+    else {
+        bool touch_ref_checkGoal = false;
+        if (stadium->playmode == PM_AfterGoal || stadium->playmode == PM_TimeOver
+            || stadium->touch_ref_indirect_mode
+            || fabsf(stadium->ball_pos_x) <= PITCH_LENGTH * 0.5 + BALL_SIZE)
+            touch_ref_checkGoal = false;
+
+        // FIFA rules:  Ball has to be completely outside of the pitch to be considered out
+        //    static RArea pt( PVector(0.0,0.0),
+        //                       PVector( ServerParam::PITCH_LENGTH
+        //                                + ServerParam::instance().ballSize() * 2,
+        //                                ServerParam::PITCH_WIDTH
+        //                                + ServerParam::instance().ballSize() * 2 ) );
+
+        else {
+            if ((stadium->ball_catcher_index == -1 || stadium->players.side[stadium->ball_catcher_index] == LEFT)
+                && ref_crossGoalLine(stadium, LEFT, stadium->touch_ref_prev_ball_pos_x, stadium->touch_ref_prev_ball_pos_y)
+                && !ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                score(stadium, RIGHT);
+                // mydiff
+                // announceGoal( M_stadium.teamRight() );
+                stadium->touch_ref_after_goal_time = 0;
+                placeBall(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
+                if (HALF_TIME >= 0 && GOLDEN_GOAL && stadium->time >= HALF_TIME * NR_NORMAL_HALFS)
+                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                else
+                    changePlayMode(stadium, PM_AfterGoal, RIGHT);
+                touch_ref_checkGoal = true;
+            }
+            else if ((stadium->ball_catcher_index == -1 || stadium->players.side[stadium->ball_catcher_index] == RIGHT)
+                && ref_crossGoalLine(stadium, RIGHT, stadium->touch_ref_prev_ball_pos_x, stadium->touch_ref_prev_ball_pos_y)
+                && ! ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                score(stadium, LEFT);
+                // mydiff
+                // announceGoal( M_stadium.teamLeft() );
+                stadium->touch_ref_after_goal_time = 0;
+                placeBall(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
+                if (HALF_TIME >= 0 && GOLDEN_GOAL && stadium->time >= HALF_TIME * NR_NORMAL_HALFS)
+                    changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+                else
+                    changePlayMode(stadium, PM_AfterGoal, LEFT);
+                touch_ref_checkGoal = true;
+            }
+        }
+
+        if (!touch_ref_checkGoal) {
+            bool store_ball_pos = true;
+            if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver) {
+                if (fabsf(stadium->ball_pos_x) > PITCH_LENGTH * 0.5f + BALL_SIZE) {
+                    // check for goal kick or corner kick
+                    Side side = NEUTRAL;
+                    if (stadium->touch_ref_last_touched_index != -1)
+                        side = stadium->players.side[stadium->touch_ref_last_touched_index];
+
+                    if (stadium->ball_pos_x > PITCH_LENGTH * 0.5f + BALL_SIZE) {
+                        if (side == RIGHT)
+                            ref_awardCornerKick(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
+                        else if (stadium->ball_catcher_index == -1)
+                            ref_awardGoalKick(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
+                        else
+                            // the ball is caught and the goalie must have
+                            // moved to a position beyond the opponents goal
+                            // line.  Let the catch ref clean up the mess
+                            store_ball_pos = false;
+                    }
+                    else if (stadium->ball_pos_x < PITCH_LENGTH * 0.5f - BALL_SIZE) {
+                        if (side == LEFT)
+                            ref_awardCornerKick(stadium, RIGHT, stadium->ball_pos_x, stadium->ball_pos_y);
+                        else if (stadium->ball_catcher_index == -1)
+                            ref_awardGoalKick(stadium, LEFT, stadium->ball_pos_x, stadium->ball_pos_y);
+                        else
+                            // the ball is caught and the goalie must have
+                            // moved to a position beyond the opponents goal
+                            // line.  Let the catch ref clean up the mess
+                            store_ball_pos = false;
+                    }
+                }
+                else if (fabsf(stadium->ball_pos_y) > PITCH_WIDTH * 0.5f + BALL_SIZE) {
+                    // check for kick in.
+                    Side side = NEUTRAL;
+                    if (stadium->touch_ref_last_touched_index != -1)
+                        side = stadium->players.side[stadium->touch_ref_last_touched_index];
+
+                    if (side == NEUTRAL)
+                        // somethings gone wrong but give a drop ball
+                        ref_awardDropBall(stadium, stadium->ball_pos_x, stadium->ball_pos_y);
+                    else {
+                        // ref_awardKickIn(stadium, (Side)(-side), stadium->ball_pos_x, stadium->ball_pos_y);
+                        stadium->ball_catcher_index = -1;
+                        float new_x = stadium->ball_pos_x;
+                        float new_y = stadium->ball_pos_y;
+                        ref_truncateToPitch(&new_x, &new_y);
+                        ref_placeBallAndChangePlayMode(stadium, PM_KickIn, (Side)-side, (Side)-side, new_x, new_y);
+                    }
+                }
+            }
+
+            if (store_ball_pos) {
+                stadium->touch_ref_prev_ball_pos_x = stadium->ball_pos_x;
+                stadium->touch_ref_prev_ball_pos_y = stadium->ball_pos_y;
+            }
+        }
+    }
 #endif
 #if CATCH_REFEREE_ENABLED
-    catch_ref_analyse(stadium);
+    // catch_ref_analyse
+    pm = stadium->playmode;
+    stadium->catch_ref_team_l_touched = false;
+    stadium->catch_ref_team_r_touched = false;
+    if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+    }
+    else if (pm == PM_Back_Pass) {
+        ++stadium->catch_ref_after_back_pass_time;
+        //clearPlayersFromBall( LEFT );
+        if (stadium->catch_ref_after_back_pass_time > AFTER_BACKPASS_WAIT - CLEAR_PLAYER_TIME)
+            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
+
+        if (stadium->catch_ref_after_back_pass_time > AFTER_BACKPASS_WAIT)
+            //M_stadium.changePlayMode( PM_FreeKick_Right );
+            changePlayMode(stadium, PM_IndFreeKick, (Side)-stadium->playmode_side);
+    }
+    else if (pm == PM_CatchFault) {
+        ++stadium->catch_ref_after_catch_fault_time;
+        //clearPlayersFromBall( LEFT );
+        if (stadium->catch_ref_after_catch_fault_time > AFTER_CATCH_FAULT_WAIT - CLEAR_PLAYER_TIME)
+            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
+
+        if (stadium->catch_ref_after_catch_fault_time > AFTER_CATCH_FAULT_WAIT)
+            //M_stadium.changePlayMode( PM_IndFreeKick_Right );
+            changePlayMode(stadium, PM_FreeKick, (Side)-stadium->playmode_side);
+    }
+    else {
+        if (stadium->ball_catcher_index != -1 && pm != PM_AfterGoal && pm != PM_TimeOver
+            && ! ref_inPenaltyArea(stadium->players.side[stadium->ball_catcher_index], stadium->ball_pos_x, stadium->ball_pos_y))
+            catch_ref_callCatchFault(stadium, stadium->players.side[stadium->ball_catcher_index], stadium->ball_pos_x, stadium->ball_pos_y);
+    }
 #endif
 #if FOUL_REFEREE_ENABLED
-    foul_ref_analyse(stadium);
+    // foul_ref_analyse
+    pm = stadium->playmode;
+    if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+    }
+    else if (pm == PM_Foul_Charge || pm == PM_Foul_Push) {
+        ++stadium->foul_ref_after_foul_time;
+        //clearPlayersFromBall( LEFT );
+        if (stadium->foul_ref_after_foul_time > AFTER_FOUL_WAIT - CLEAR_PLAYER_TIME)
+            ref_clearPlayersFromBall(stadium, stadium->playmode_side);
+
+        if (stadium->foul_ref_after_foul_time > AFTER_FOUL_WAIT) {
+            if (ref_inPenaltyArea(stadium->playmode_side, stadium->ball_pos_x, stadium->ball_pos_y))
+                changePlayMode(stadium, PM_IndFreeKick, (Side)-stadium->playmode_side);
+            else
+                changePlayMode(stadium, PM_FreeKick, (Side)-stadium->playmode_side);
+        }
+    }
 #endif
     // mydiff : illegal defense is disabled by defualt. need to check and see if it's also disabled in the tournaments.
     // illegal_defense_ref_analyse(stadium);
     // keepaway_ref_analyse(stadium);
 #if PENALTY_REFEREE_ENABLED
-    penalty_ref_analyse(stadium);
+    // penalty_ref_analyse
+    // penalty_ref_startPenaltyShootout(stadium);
+    // if normal and extra time are over -> start the penalty procedure or quit
+    if (stadium->penalty_ref_first_time
+        && PENALTY_SHOOT_OUTS
+        && stadium->playmode != PM_BeforeKickOff
+        && stadium->team_left_points == stadium->team_right_points
+        && ((HALF_TIME < 0 && NR_NORMAL_HALFS + NR_EXTRA_HALFS == 0)
+            || (HALF_TIME >= 0 && (stadium->time >= (HALF_TIME * NR_NORMAL_HALFS + EXTRA_HALF_TIME * NR_EXTRA_HALFS))))
+       ) {
+        if (drand(&stadium->seed, 0, 1) < 0.5f) {      // choose random side of the playfield
+            stadium->penalty_ref_pen_side = LEFT;            // and inform players
+        }
+        else {
+            stadium->penalty_ref_pen_side = RIGHT;
+        }
+
+        stadium->ball_catcher_index = -1;
+        // mydiff
+        // M_stadium.sendRefereeAudio( stadium->penalty_ref_pen_side == LEFT
+        //                             ? "penalty_onfield_l"
+        //                             : "penalty_onfield_r" );
+
+        // choose at random who starts (note that in penalty_init, actually the
+        // opposite player is chosen since there the playMode changes)
+        stadium->penalty_ref_cur_pen_taker = ( drand(&stadium->seed, 0, 1 ) < 0.5 ) ? LEFT : RIGHT;
+
+        // place the goalkeeper of the opposite field close to the penalty goal
+        // otherwise it is hard to get there before pen_setup_wait cycles
+        Side side = ( stadium->penalty_ref_pen_side == LEFT ) ? RIGHT : LEFT;
+        for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+            if (stadium->players.enable[i] && stadium->players.side[i] == side && stadium->players.goalie[i]) {
+                stadium->players.pos_x[i] = -stadium->penalty_ref_pen_side * (PITCH_LENGTH/2-10);
+                stadium->players.pos_y[i] = 10;
+            }
+        }
+
+        penalty_ref_penalty_init(stadium);
+        stadium->penalty_ref_first_time = false;
+    }
+
+    if (!ref_isPenaltyShootOut( stadium, NEUTRAL)) {
+    }
+    else if ( stadium->penalty_ref_timeover ) {
+        changePlayMode(stadium, PM_TimeOver, NEUTRAL);
+    }
+    else {
+        pm = stadium->playmode;
+        bool bCheckLeft  = penalty_ref_penalty_check_players(stadium, LEFT);
+        bool bCheckRight = penalty_ref_penalty_check_players(stadium, RIGHT);
+
+        // if ready or taken make sure all players keep well-positioned
+        if (PEN_COACH_MOVES_PLAYERS && (pm == PM_PenaltyReady || pm == PM_PenaltyTaken)) {
+            if (!bCheckLeft)
+                penalty_ref_penalty_place_all_players(stadium, LEFT);
+
+            if (!bCheckRight) 
+                penalty_ref_penalty_place_all_players(stadium, RIGHT);
+
+            bCheckLeft = bCheckRight = true;
+        }
+
+        bool store_ball_pos = true;
+        if (stadium->penalty_ref_timer < 0)
+        {
+            // std::cerr << "(PenaltyRef::analyse) timer cannot be negative?" << std::endl;
+        }
+        else if (stadium->penalty_ref_timer == 0) {
+            // penalty_ref_handleTimeout(stadium, bCheckLeft, bCheckRight);
+            const PlayMode pm = stadium->playmode;
+
+            // when setup has finished and still players are positioned incorrectly
+            // replace them and go to ready mode.
+            if (PEN_COACH_MOVES_PLAYERS && pm == PM_PenaltySetup) {
+                if (!bCheckLeft)
+                    penalty_ref_penalty_place_all_players(stadium, LEFT);
+
+                if (!bCheckRight)
+                    penalty_ref_penalty_place_all_players(stadium, RIGHT);
+
+                bCheckLeft = bCheckRight = true;
+            }
+
+
+            if (pm == PM_PenaltyMiss || pm == PM_PenaltyScore)
+                penalty_ref_penalty_init(stadium);
+            else if (bCheckLeft && bCheckRight) {
+                if (pm == PM_PenaltySetup)
+                    changePlayMode(stadium, PM_PenaltyReady, stadium->playmode_side);
+                // time elapsed -> missed goal
+                else if (pm == PM_PenaltyTaken || pm == PM_PenaltyReady)
+                    penalty_ref_penalty_miss(stadium, stadium->playmode_side);
+            }
+            // if incorrect positioned , place them correctly
+            else if (stadium->penalty_ref_cur_pen_taker == LEFT)
+                penalty_ref_penalty_foul(stadium, (bCheckLeft == false) ? LEFT : RIGHT);
+            else if (stadium->penalty_ref_cur_pen_taker == RIGHT)
+                penalty_ref_penalty_foul(stadium, (bCheckRight == false) ? RIGHT : LEFT);
+        }
+        else { // M_timer > 0
+            // penalty_ref_handleTimer(stadium, bCheckLeft, bCheckRight);
+            const PlayMode pm = stadium->playmode;
+            --stadium->penalty_ref_timer;
+            if (pm == PM_PenaltyScore || pm == PM_PenaltyMiss) {
+                // freeze the ball
+                placeBall(stadium, stadium->penalty_ref_cur_pen_taker, stadium->ball_pos_x, stadium->ball_pos_y);
+                store_ball_pos = false;
+            }
+            else {
+                if (bCheckLeft && bCheckRight) {
+                    // if ball crossed goalline, process goal and set ball on goalline
+                    if (ref_crossGoalLine(stadium, stadium->penalty_ref_pen_side, 
+                        stadium->penalty_ref_prev_ball_pos_x, stadium->penalty_ref_prev_ball_pos_y)) {
+                        if (pm == PM_PenaltyTaken)
+                            penalty_ref_penalty_score(stadium, stadium->playmode_side);
+                        // freeze the ball at the current position.
+                        placeBall(stadium, stadium->penalty_ref_pen_side, stadium->ball_pos_x, stadium->ball_pos_y);
+                    }
+                    else if (fabs(stadium->ball_pos_x) > PITCH_LENGTH * 0.5f + BALL_SIZE 
+                        || fabs(stadium->ball_pos_y) > PITCH_WIDTH * 0.5f + BALL_SIZE) {
+                        placeBall(stadium, stadium->penalty_ref_pen_side, stadium->ball_pos_x, stadium->ball_pos_y);
+                        if (pm == PM_PenaltyTaken)
+                            penalty_ref_penalty_miss(stadium, stadium->playmode_side);
+                    }
+                }
+                // if someone makes foul and we are not in setup -> replace the players
+                else if (pm == PM_PenaltyReady || pm == PM_PenaltyTaken) {
+                    if (PEN_COACH_MOVES_PLAYERS) {
+                        if (bCheckLeft == false)
+                            penalty_ref_penalty_place_all_players(stadium, LEFT);
+                        if (bCheckRight == false)
+                            penalty_ref_penalty_place_all_players(stadium, RIGHT);
+                    }
+                    else if (stadium->penalty_ref_cur_pen_taker == LEFT)
+                        penalty_ref_penalty_foul(stadium, (bCheckLeft == false) ? LEFT : RIGHT);
+                    else if (stadium->penalty_ref_cur_pen_taker == RIGHT)
+                        penalty_ref_penalty_foul(stadium, (bCheckRight == false) ? RIGHT : LEFT);
+                }
+            }
+        }
+
+        if (store_ball_pos) {
+            stadium->penalty_ref_prev_ball_pos_x = stadium->ball_pos_x;
+            stadium->penalty_ref_prev_ball_pos_y = stadium->ball_pos_y;
+        }
+    }
 #endif
 }
 
 PUF_FN void ref_ballTouched(Stadium *stadium, int player_index) {
 #if OFFSIDE_REFEREE_ENABLED
-    offside_ref_ballTouched(stadium, player_index);
+    // offside_ref_ballTouched
+    offside_ref_setOffsideMark(stadium, player_index, 0.0f);
 #endif
 #if FREE_KICK_REFEREE_ENABLED
-    free_kick_ref_ballTouched(stadium, player_index);
+    // free_kick_ref_ballTouched
+    if (stadium->playmode == PM_GoalKick && stadium->players.side[player_index] != stadium->playmode_side) {
+        // opponent player kicks tha ball while ball is in penalty area.
+        ref_awardGoalKick(stadium, (Side)(-stadium->players.side[player_index]), stadium->ball_pos_x, stadium->ball_pos_y);
+        stadium->free_kick_ref_goal_kick_count = -1;
+        stadium->free_kick_ref_kick_taken = false;
+    }
+    else {
+        if (stadium->free_kick_ref_kick_taken) {
+            if (player_index == stadium->free_kick_ref_kick_taker_index && FREE_KICK_FAULTS) {
+                if (stadium->players.dash_count[stadium->free_kick_ref_kick_taker_index] > stadium->free_kick_ref_kick_taker_dashes) {
+                    setPlayerState(stadium, stadium->free_kick_ref_kick_taker_index, STATE_FREE_KICK_FAULT);
+                    free_kick_ref_callFreeKickFault(stadium, stadium->players.side[stadium->free_kick_ref_kick_taker_index],
+                                    stadium->ball_pos_x, stadium->ball_pos_y);
+                }
+                /// else do nothing yet as the player just colided with the ball instead of dashing into it
+            }
+            else
+                stadium->free_kick_ref_kick_taken = false;
+        }
+    }
 #endif
 #if TOUCH_REFEREE_ENABLED
-    touch_ref_ballTouched(stadium, player_index);
+    // touch_ref_ballTouched
+    if (fabsf(stadium->ball_pos_x) <= PITCH_LENGTH * 0.5f + BALL_SIZE) {
+        if (stadium->playmode == PM_PlayOn
+            && stadium->touch_ref_last_indirect_kicker_index != -1
+            && player_index != stadium->touch_ref_last_indirect_kicker_index) {
+            stadium->touch_ref_last_indirect_kicker_index = -1;
+            stadium->touch_ref_indirect_mode = false;
+        }
+
+        if (stadium->touch_ref_indirect_mode) {
+            stadium->touch_ref_last_indirect_kicker_index = player_index;
+        }
+
+        if (stadium->touch_ref_last_touched_time == stadium->time
+            && stadium->touch_ref_last_touched_accel_r <= 0.0) {
+            stadium->touch_ref_last_touched_index = player_index;
+            stadium->touch_ref_last_touched_accel_r = 0.0;
+        }
+        else if (stadium->touch_ref_last_touched_time < stadium->time) {
+            stadium->touch_ref_last_touched_index = player_index;
+            stadium->touch_ref_last_touched_time = stadium->time;
+            stadium->touch_ref_last_touched_accel_r = 0.0;
+        }
+    }
 #endif
 #if CATCH_REFEREE_ENABLED
-    catch_ref_ballTouched(stadium, player_index);
+    // catch_ref_ballTouched
+    // If ball is not kicked, back pass violation is never taken.
+    if (stadium->players.side[player_index] == LEFT)
+        stadium->catch_ref_team_l_touched = true;
+    else if (stadium->players.side[player_index] == RIGHT)
+        stadium->catch_ref_team_r_touched = true;
+
+    if (stadium->catch_ref_team_l_touched && stadium->catch_ref_team_r_touched) {
+        stadium->catch_ref_before_last_back_passer_index = -1;
+        stadium->catch_ref_last_back_passer_index = -1;
+    }
 #endif
 }
 
 PUF_FN void ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_r) {
 #if OFFSIDE_REFEREE_ENABLED
-    offside_ref_kickTaken(stadium, kicker_index, accel_r);
+    // offside_ref_kickTaken
+    offside_ref_setOffsideMark(stadium, kicker_index, accel_r);
 #endif
 #if FREE_KICK_REFEREE_ENABLED
     free_kick_ref_kickTaken(stadium, kicker_index, accel_r);
@@ -3845,69 +2772,7 @@ PUF_FN void ref_kickTaken(Stadium *stadium, int kicker_index, const float accel_
 #endif
 }
 
-PUF_FN void ref_failedKickTaken(Stadium *stadium, int kicker_index) {
-#if OFFSIDE_REFEREE_ENABLED
-    offside_ref_failedKickTaken(stadium, kicker_index);
-#endif
-}
-
-PUF_FN void ref_tackleTaken(Stadium *stadium, int tackler_index, const float accel_r, const bool foul) {
-#if OFFSIDE_REFEREE_ENABLED
-    offside_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-#if FREE_KICK_REFEREE_ENABLED
-    free_kick_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-#if TOUCH_REFEREE_ENABLED
-    touch_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-#if CATCH_REFEREE_ENABLED
-    catch_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-#if FOUL_REFEREE_ENABLED
-    foul_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-#if PENALTY_REFEREE_ENABLED
-    penalty_ref_tackleTaken(stadium, tackler_index, accel_r, foul);
-#endif
-}
-
-PUF_FN void ref_failedTackleTaken(Stadium *stadium, int tackler_index, const bool foul) {
-#if OFFSIDE_REFEREE_ENABLED
-    offside_ref_failedTackleTaken(stadium, tackler_index, foul);
-#endif
-}
-
-PUF_FN void ref_ballCaught(Stadium *stadium, int catcher_index) {
-#if CATCH_REFEREE_ENABLED
-    catch_ref_ballCaught(stadium, catcher_index);
-#endif
-#if PENALTY_REFEREE_ENABLED
-    penalty_ref_ballCaught(stadium, catcher_index);
-#endif
-}
-
-PUF_FN void ref_ballPunched(Stadium *stadium, int catcher_index) {
-#if CATCH_REFEREE_ENABLED
-    catch_ref_ballPunched(stadium, catcher_index);
-#endif
-#if PENALTY_REFEREE_ENABLED
-    penalty_ref_ballPunched(stadium, catcher_index);
-#endif
-}
-
 #endif // REFEREES_ENABLED
-
-PUF_FN void turnMovableObjects(Stadium *stadium, int players_size) {
-    for (int i = 0 ; i < players_size ; i++) {
-        stadium->players.angle_body_committed[i] = stadium->players.angle_body[i];
-        stadium->players.angle_neck_committed[i] = stadium->players.angle_neck[i];
-        stadium->players.vel_x[i] = 0.0f;
-        stadium->players.vel_y[i] = 0.0f;
-        stadium->players.accel_x[i] = 0.0f;
-        stadium->players.accel_y[i] = 0.0f;
-    }
-}
 
 PUF_FN static inline bool intersect(float begin_x, float begin_y, float end_x, float end_y, 
     float circle_center_x, float circle_center_y, float circle_radius, float *inter_x, float *inter_y) {
@@ -4020,7 +2885,9 @@ PUF_FN void apply_accels(Stadium *stadium, float *vel_x, float *vel_y, float acc
     }
 
     float vel_noise_x, vel_noise_y;
-    noise(randp, *vel_x, *vel_y, &stadium->seed, &vel_noise_x, &vel_noise_y);
+    // noise(randp, *vel_x, *vel_y, &stadium->seed, &vel_noise_x, &vel_noise_y);
+    float maxrnd = randp * r(*vel_x, *vel_y);
+    from_polar(drand(&stadium->seed, 0.0f, maxrnd), drand(&stadium->seed, -MY_PIf, MY_PIf), &vel_noise_x, &vel_noise_y);
     *vel_x += vel_noise_x;
     *vel_y += vel_noise_y;
     // note: wind is disabled by default in server params
@@ -4139,32 +3006,6 @@ PUF_FN void inc(Stadium *stadium, float *pos_x, float *pos_y, float *vel_x, floa
     *vel_y *= decay;
 }
 
-PUF_FN void inc_ball(Stadium *stadium) {
-    apply_accels(stadium, &stadium->ball_vel_x, &stadium->ball_vel_y, stadium->ball_accel_x, stadium->ball_accel_y, 
-        stadium->ball_max_speed, stadium->ball_max_accel, stadium->ball_randp);
-    inc(stadium, &stadium->ball_pos_x, &stadium->ball_pos_y, &stadium->ball_vel_x, &stadium->ball_vel_y, 
-        stadium->ball_max_speed, stadium->ball_max_accel, 
-        stadium->ball_size, stadium->ball_decay, stadium->ball_randp, &stadium->seed, -1);
-    stadium->ball_accel_x = 0.0f;
-    stadium->ball_accel_y = 0.0f;
-}
-
-PUF_FN void inc_players(Stadium *stadium, int players_size) {
-    for (int i = 0 ; i < players_size ; i++) {
-        if (!stadium->players.enable[i]) continue;
-        apply_accels(stadium, &stadium->players.vel_x[i], &stadium->players.vel_y[i], stadium->players.accel_x[i], stadium->players.accel_y[i], 
-            stadium->players.max_speed[i], stadium->players.max_accel[i], stadium->players.randp[i]);
-        updateAngle_player(stadium, i);
-        inc(stadium, &stadium->players.pos_x[i], &stadium->players.pos_y[i], 
-            &stadium->players.vel_x[i], &stadium->players.vel_y[i], 
-            stadium->players.max_speed[i], stadium->players.max_accel[i], 
-            stadium->players.size[i], stadium->players.decay[i], stadium->players.randp[i], 
-            &stadium->seed, i);
-        stadium->players.accel_x[i] = 0.0f;
-        stadium->players.accel_y[i] = 0.0f;
-    }
-}
-
 PUF_FN void collide(float *post_collision_pos_x, float *post_collision_pos_y, int *collision_count, bool *collided, float col_pos_x, float col_pos_y) {
     *post_collision_pos_x += col_pos_x;
     *post_collision_pos_y += col_pos_y;
@@ -4224,34 +3065,6 @@ PUF_FN void calcCollisionPos(float a_x, float a_y, float b_x, float b_y, float a
     collide(b_post_collision_pos_x, b_post_collision_pos_y, b_collision_count, b_collided, bpos_x, bpos_y);
 }
 
-PUF_FN void calcBallCollisionPos(Stadium *stadium, int player_index) {
-    if (stadium->playmode == PM_PlayOn) {
-        calcCollisionPos(stadium->ball_pos_x, stadium->ball_pos_y, stadium->players.pos_x[player_index], stadium->players.pos_y[player_index], 
-            stadium->ball_size, stadium->players.size[player_index], 
-            &stadium->ball_post_collision_pos_x, &stadium->ball_post_collision_pos_y, 
-            &stadium->players.post_collision_pos_x[player_index], &stadium->players.post_collision_pos_y[player_index],
-            &stadium->ball_collision_count, &stadium->players.collision_count[player_index], 
-            &stadium->ball_collided, &stadium->players.collided[player_index], &stadium->seed);
-        return;
-    }
-
-    float b2p_x, b2p_y;
-    if (stadium->ball_pos_x == stadium->players.pos_x[player_index] && stadium->ball_pos_y == stadium->players.pos_y[player_index] ) {
-        float p_ang = drand(&stadium->seed, -MY_PIf, MY_PIf);
-        from_polar(add_eps(stadium->ball_size + stadium->players.size[player_index]), p_ang, &b2p_x, &b2p_y);
-    }
-    else {
-        b2p_x = stadium->players.pos_x[player_index] - stadium->ball_pos_x;
-        b2p_y = stadium->players.pos_y[player_index] - stadium->ball_pos_y;
-        normalize(&b2p_x, &b2p_y, add_eps(stadium->ball_size + stadium->players.size[player_index]));
-    }
-
-    collide(&stadium->ball_post_collision_pos_x, &stadium->ball_post_collision_pos_y, &stadium->ball_collision_count, 
-        &stadium->ball_collided, stadium->ball_pos_x, stadium->ball_pos_y);
-    collide(&stadium->players.post_collision_pos_x[player_index], &stadium->players.post_collision_pos_y[player_index], &stadium->players.collision_count[player_index], 
-        &stadium->players.collided[player_index], stadium->ball_pos_x + b2p_x, stadium->ball_pos_y + b2p_y);
-}
-
 PUF_FN void moveToCollisionPos(float *pos_x, float *pos_y, float *post_collision_pos_x, float *post_collision_pos_y, int *collision_count) {
     if (*collision_count > 0) {
         *pos_x = (*post_collision_pos_x) / (*collision_count);
@@ -4290,11 +3103,38 @@ PUF_FN void collisions(Stadium *stadium) {
             float col_r = stadium->ball_size + stadium->players.size[i];
             if (distance2(stadium->ball_pos_x, stadium->ball_pos_y, stadium->players.pos_x[i], stadium->players.pos_y[i]) < col_r * col_r) {
                 col = true;
-                collidedWithBall(stadium, i);
+                // collidedWithBall(stadium, i);
+                stadium->players.state[i] |= (STATE_BALL_TO_PLAYER | STATE_BALL_COLLIDE);
+                stadium->players.ball_collide[i] = true;
                 #if REFEREES_ENABLED
                 ref_ballTouched(stadium, i);
                 #endif
-                calcBallCollisionPos(stadium, i);
+                // calcBallCollisionPos(stadium, i);
+                if (stadium->playmode == PM_PlayOn) {
+                    calcCollisionPos(stadium->ball_pos_x, stadium->ball_pos_y, stadium->players.pos_x[i], stadium->players.pos_y[i], 
+                        stadium->ball_size, stadium->players.size[i], 
+                        &stadium->ball_post_collision_pos_x, &stadium->ball_post_collision_pos_y, 
+                        &stadium->players.post_collision_pos_x[i], &stadium->players.post_collision_pos_y[i],
+                        &stadium->ball_collision_count, &stadium->players.collision_count[i], 
+                        &stadium->ball_collided, &stadium->players.collided[i], &stadium->seed);
+                }
+                else {
+                    float b2p_x, b2p_y;
+                    if (stadium->ball_pos_x == stadium->players.pos_x[i] && stadium->ball_pos_y == stadium->players.pos_y[i] ) {
+                        float p_ang = drand(&stadium->seed, -MY_PIf, MY_PIf);
+                        from_polar(add_eps(stadium->ball_size + stadium->players.size[i]), p_ang, &b2p_x, &b2p_y);
+                    }
+                    else {
+                        b2p_x = stadium->players.pos_x[i] - stadium->ball_pos_x;
+                        b2p_y = stadium->players.pos_y[i] - stadium->ball_pos_y;
+                        normalize(&b2p_x, &b2p_y, add_eps(stadium->ball_size + stadium->players.size[i]));
+                    }
+
+                    collide(&stadium->ball_post_collision_pos_x, &stadium->ball_post_collision_pos_y, &stadium->ball_collision_count, 
+                        &stadium->ball_collided, stadium->ball_pos_x, stadium->ball_pos_y);
+                    collide(&stadium->players.post_collision_pos_x[i], &stadium->players.post_collision_pos_y[i], &stadium->players.collision_count[i], 
+                        &stadium->players.collided[i], stadium->ball_pos_x + b2p_x, stadium->ball_pos_y + b2p_y);
+                }
             }
         }
 
@@ -4341,8 +3181,31 @@ PUF_FN void collisions(Stadium *stadium) {
 }
 
 PUF_FN void incMovableObjects(Stadium *stadium, int players_size) {
-    inc_ball(stadium);
-    inc_players(stadium, players_size);
+    // inc_ball
+    apply_accels(stadium, &stadium->ball_vel_x, &stadium->ball_vel_y, stadium->ball_accel_x, stadium->ball_accel_y, 
+        stadium->ball_max_speed, stadium->ball_max_accel, stadium->ball_randp);
+    inc(stadium, &stadium->ball_pos_x, &stadium->ball_pos_y, &stadium->ball_vel_x, &stadium->ball_vel_y, 
+        stadium->ball_max_speed, stadium->ball_max_accel, 
+        stadium->ball_size, stadium->ball_decay, stadium->ball_randp, &stadium->seed, -1);
+    stadium->ball_accel_x = 0.0f;
+    stadium->ball_accel_y = 0.0f;
+
+    // inc_players
+    for (int i = 0 ; i < players_size ; i++) {
+        if (!stadium->players.enable[i]) continue;
+        apply_accels(stadium, &stadium->players.vel_x[i], &stadium->players.vel_y[i], stadium->players.accel_x[i], stadium->players.accel_y[i], 
+            stadium->players.max_speed[i], stadium->players.max_accel[i], stadium->players.randp[i]);
+        // updateAngle_player(stadium, i);
+        stadium->players.angle_body_committed[i] = stadium->players.angle_body[i];
+        stadium->players.angle_neck_committed[i] = stadium->players.angle_neck[i];
+        inc(stadium, &stadium->players.pos_x[i], &stadium->players.pos_y[i], 
+            &stadium->players.vel_x[i], &stadium->players.vel_y[i], 
+            stadium->players.max_speed[i], stadium->players.max_accel[i], 
+            stadium->players.size[i], stadium->players.decay[i], stadium->players.randp[i], 
+            &stadium->seed, i);
+        stadium->players.accel_x[i] = 0.0f;
+        stadium->players.accel_y[i] = 0.0f;
+    }
 
     collisions(stadium);
 
@@ -4355,59 +3218,888 @@ PUF_FN void incMovableObjects(Stadium *stadium, int players_size) {
     }
 }
 
-PUF_FN void stadium_step(Stadium *stadium) {
-    apply_legs_effects(stadium);
-    reset_command_flags(stadium);
+#pragma region player_commands
 
-    if (stadium->playmode == PM_BeforeKickOff) {
-        turnMovableObjects(stadium, NUM_PLAYERS);
-        stadium->stoppage_time += 1;
-        #if REFEREES_ENABLED
-        ref_analyse(stadium);
-        #endif
-    }
-    else if (stadium->playmode == PM_AfterGoal
-        || stadium->playmode == PM_OffSide
-        || stadium->playmode == PM_Illegal_Defense
-        || stadium->playmode == PM_Foul_Charge
-        || stadium->playmode == PM_Foul_Push
-        || stadium->playmode == PM_Back_Pass
-        || stadium->playmode == PM_Free_Kick_Fault
-        || stadium->playmode == PM_CatchFault) {
-        PlayMode pm = stadium->playmode;
-        stadium->ball_catcher_index = -1;
-        incMovableObjects(stadium, NUM_PLAYERS);
-        stadium->stoppage_time += 1;
-        #if REFEREES_ENABLED
-        ref_analyse(stadium);
-        #endif
-        // mydiff
-        placePlayersInField(stadium);
-        
-        if ( pm != stadium->playmode )
-        {
-            stadium->time += 1;
-            stadium->stoppage_time = 0;
+PUF_FN bool kick_playmode_faults(PlayMode pm) {
+    return pm == PM_BeforeKickOff
+        || pm == PM_AfterGoal
+        || pm == PM_OffSide
+        || pm == PM_Illegal_Defense
+        || pm == PM_Foul_Charge
+        || pm == PM_Foul_Push
+        || pm == PM_Back_Pass
+        || pm == PM_Free_Kick_Fault
+        || pm == PM_CatchFault
+        || pm == PM_TimeOver;
+}
+
+PUF_FN bool is_tackle_out_of_range(Stadium *stadium, int player_index) {
+    float player_2_ball_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
+    float player_2_ball_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
+    rotate(&player_2_ball_x, &player_2_ball_y, -stadium->players.angle_body_committed[player_index]);
+    float tackle_dist = player_2_ball_x > 0.0f ? TACKLE_DIST : TACKLE_BACK_DIST;
+    return fabsf(tackle_dist) <= 1.0e-5f;
+}
+
+PUF_FN bool catch_command_faults(Stadium *stadium, int player_index) {
+    return !stadium->players.goalie[player_index]
+        || stadium->players.goalie_catch_ban[player_index] > 0
+        || (stadium->playmode != PM_PlayOn && !ref_isPenaltyShootOut(stadium, NEUTRAL));
+}
+
+#pragma endregion
+
+PUF_FN void stadium_step(Stadium *stadium, const Rcss2dActions *actions) {
+    // body commands
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        if (stadium->players.command_done[i])
+            continue;
+        int player_index = i;
+        float power = actions->body_action_param1[i];
+        float dir = actions->body_action_param2[i];
+        float moment = actions->body_action_param2[i];
+        if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_DASH) {
+            // dash(stadium, i, actions->body_action_param1[i], actions->body_action_param2[i]);
+            // dashLeftLeg(stadium, player_index, power, dir);
+            if (stadium->players.left_leg_command_type[player_index] != NONE) {
+            }
+            else {
+                stadium->players.left_leg_dash_power[player_index] = normalize_dash_power( power );
+                stadium->players.left_leg_dash_dir[player_index] = normalize_dash_angle( dir );
+                stadium->players.left_leg_command_type[player_index] = DASH;
+                stadium->players.dash_cycles[player_index] = 1;
+                stadium->players.command_done[player_index] = true;
+            }
+            // dashRightLeg(stadium, player_index, power, dir);
+            if (stadium->players.right_leg_command_type[player_index] != NONE) {
+            }
+            else {
+                stadium->players.right_leg_dash_power[player_index] = normalize_dash_power( power );
+                stadium->players.right_leg_dash_dir[player_index] = normalize_dash_angle( dir );
+                stadium->players.right_leg_command_type[player_index] = DASH;
+                stadium->players.dash_cycles[player_index] = 1;
+                stadium->players.command_done[player_index] = true;
+            }
+        } else if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_TURN) {
+            // turn(stadium, i, actions->body_action_param2[i], &stadium->seed);
+            if (stadium->players.left_leg_command_type[player_index] == NONE)
+                stadium->players.left_leg_command_type[player_index] = TURN;
+            
+            if (stadium->players.right_leg_command_type[player_index] == NONE)
+                stadium->players.right_leg_command_type[player_index] = TURN;
+
+            stadium->players.angle_body[player_index] = normalize_angle(stadium->players.angle_body_committed[player_index]
+                + (1.0f + drand(&stadium->seed, -stadium->players.randp[player_index], stadium->players.randp[player_index]))
+                * NormalizeMoment(moment)
+                / (1.0f + stadium->players.player_type[player_index].inertia_moment * r(stadium->players.vel_x[player_index], stadium->players.vel_y[player_index])));
+            stadium->players.turn_count[player_index] += 1;
+            stadium->players.command_done[player_index] = true;
+        } else if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_KICK) {
+            // kick(stadium, i, actions->body_action_param1[i], actions->body_action_param2[i]);
+            stadium->players.command_done[player_index] = true;
+            stadium->players.kick_cycles[player_index] = 1;
+            power = NormalizeKickPower( power );
+            dir = NormalizeMoment( dir );
+            stadium->players.state[player_index] |= STATE_KICK;
+
+            if (kick_playmode_faults(stadium->playmode)) {
+                stadium->players.state[player_index] |= STATE_KICK_FAULT;
+            }
+            else if (!ballKickable(stadium, player_index)) {
+                stadium->players.state[player_index] |= STATE_KICK_FAULT;
+                #if REFEREES_ENABLED
+                // ref_failedKickTaken(stadium, player_index);
+                #if OFFSIDE_REFEREE_ENABLED
+                // offside_ref_failedKickTaken
+                offside_ref_checkIntentionalAction(stadium, player_index);
+                #endif
+                #endif
+            }
+            else {
+                float dir_diff = fabsf(angleFromBody(stadium, player_index, stadium->ball_pos_x, stadium->ball_pos_y));
+                float dist_ball = r(stadium->ball_pos_x - stadium->players.pos_x[player_index], stadium->ball_pos_y - stadium->players.pos_y[player_index]) 
+                    - stadium->players.player_type[player_index].player_size - BALL_SIZE;
+                float eff_power = power * stadium->players.player_type[player_index].kick_power_rate * 
+                    (1.0f - 0.25f * dir_diff / MY_PIf - 0.25f * dist_ball / stadium->players.player_type[player_index].kickable_margin);
+                float accel_x, accel_y;
+                from_polar(eff_power, dir + stadium->players.angle_body_committed[player_index], &accel_x, &accel_y);
+
+                // [0.5, 1.0]
+                float pos_rate = 0.5f + 0.25f * (dir_diff / MY_PIf + dist_ball / stadium->players.player_type[player_index].kickable_margin);
+                // [0.5, 1.0]
+                float speed_rate = 0.5f + 0.5f * (r(stadium->ball_vel_x, stadium->ball_vel_y) / (BALL_SPEED_MAX * BALL_DECAY));
+                // [0, 2*kick_rand]
+                float max_rand = stadium->players.kick_rand[player_index] * (power / MAX_POWER) * (pos_rate + speed_rate);
+                float kick_noise_x, kick_noise_y;
+                from_polar(drand(&stadium->seed, 0.0f, max_rand), 
+                    drand(&stadium->seed, -MY_PIf, MY_PIf), &kick_noise_x, &kick_noise_y);
+                accel_x += kick_noise_x;
+                accel_y += kick_noise_y;
+                // kickTaken(stadium, player_index, accel_x, accel_y);
+                stadium->ball_catcher_index = -1;
+                stadium->ball_accel_x += accel_x;
+                stadium->ball_accel_y += accel_y;
+
+                #if REFEREES_ENABLED
+                const float accel_r = r(accel_x, accel_y);
+                ref_kickTaken(stadium, player_index, accel_r);
+                #endif
+
+                stadium->players.kick_count[player_index] += 1;
+            }
+        } else if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_TACKLE) {
+            // tackle(stadium, i, actions->body_action_param2[i], actions->body_action_param1[i]);
+            float power_or_angle = actions->body_action_param2[i];
+            bool foul = actions->body_action_param1[i];
+            if (stadium->players.left_leg_command_type[player_index] == NONE)
+                stadium->players.left_leg_command_type[player_index] = TACKLE;
+
+            if (stadium->players.right_leg_command_type[player_index] == NONE)
+                stadium->players.right_leg_command_type[player_index] = TACKLE;
+
+            stadium->players.command_done[player_index] = true;
+            stadium->players.tackle_cycles[player_index] = TACKLE_CYCLES;
+            stadium->players.tackle_count[player_index] += 1;
+            if (is_tackle_out_of_range(stadium, player_index)) {
+                stadium->players.state[player_index] |= STATE_TACKLE_FAULT;
+            }
+            else {
+                float exponent = TACKLE_EXPONENT;
+
+                // 2009-10-22 akiyama: foul option
+                if ( foul ) {
+                    foul = false;
+                    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+                        if (stadium->players.enable[i] 
+                            && stadium->players.side[i] != stadium->players.side[player_index] 
+                            && ballKickable(stadium, i)) {
+                            foul = true;
+                            exponent = FOUL_EXPONENT;
+                            break;
+                        }
+                    }
+                }
+
+                float player_2_ball_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
+                float player_2_ball_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
+                rotate(&player_2_ball_x, &player_2_ball_y, -stadium->players.angle_body_committed[player_index]);
+                float tackle_dist = player_2_ball_x > 0.0f ? TACKLE_DIST : TACKLE_BACK_DIST;
+                // tackle failure probability
+                float prob = (powf(fabsf( player_2_ball_x ) / tackle_dist, exponent ) + 
+                    powf(fabsf( player_2_ball_y ) / TACKLE_WIDTH, exponent));
+
+                if (prob < 1.0f) {
+                    if (brand(&stadium->seed, 1 - prob)) {
+                        stadium->players.state[player_index] |= STATE_TACKLE;
+                        if (!(stadium->playmode == PM_BeforeKickOff ||
+                            stadium->playmode == PM_AfterGoal ||
+                            stadium->playmode == PM_OffSide ||
+                            stadium->playmode == PM_Illegal_Defense ||
+                            stadium->playmode == PM_Foul_Charge ||
+                            stadium->playmode == PM_Foul_Push ||
+                            stadium->playmode == PM_Back_Pass ||
+                            stadium->playmode == PM_Free_Kick_Fault ||
+                            stadium->playmode == PM_TimeOver)) {
+                            if ( foul )
+                                stadium->players.tackle_cycles[player_index] = 0;
+
+                            float power_rate = 1.0f;
+                            float accel_x, accel_y;
+                            // 2008-02-07 akiyama
+                            // new tackle model based on the Thomas Gabel's proposal
+                            float angle = NormalizeMoment( power_or_angle );
+                            float eff_power = (MAX_BACK_TACKLE_POWER + ((MAX_TACKLE_POWER - MAX_BACK_TACKLE_POWER) * 
+                                ( 1.0f - ( fabsf( angle ) / MY_PIf )))) * TACKLE_POWER_RATE;
+                            eff_power *= 1.0f - 0.5f * (fabsf(th(player_2_ball_x, player_2_ball_y)) / MY_PIf);
+                            from_polar(eff_power, angle + stadium->players.angle_body_committed[player_index], &accel_x, &accel_y);
+
+                            // akiyama 2008-01-30
+                            // new kick noise
+                            // [0.5, 1]
+                            float pos_rate = 0.5f + 0.5f * (1.0f - prob);
+                            // [0.5, 1]
+                            float speed_rate = 0.5f + 0.5f * (r(stadium->ball_vel_x, stadium->ball_vel_y) / (BALL_SPEED_MAX * BALL_DECAY));
+                            // [0, 2*tackle_rand]
+                            // tackle_rand = kick_rand * server::tackle_rand_factor
+                            float max_rand = stadium->players.kick_rand[player_index] * TACKLE_RAND_FACTOR * power_rate * (pos_rate + speed_rate);
+                            float tackle_noise_x, tackle_noise_y;
+                            from_polar(drand(&stadium->seed, 0.0f, max_rand), 
+                                drand(&stadium->seed, -MY_PIf, MY_PIf ), &tackle_noise_x, &tackle_noise_y);
+                            accel_x += tackle_noise_x;
+                            accel_y += tackle_noise_y;
+                            // tackleTaken(stadium, player_index, accel_x, accel_y, foul);
+                            stadium->ball_catcher_index = -1;
+                            stadium->ball_accel_x += accel_x;
+                            stadium->ball_accel_y += accel_y;
+
+#if REFEREES_ENABLED
+                            const float accel_r = r(accel_x, accel_y);
+#if OFFSIDE_REFEREE_ENABLED
+                            // offside_ref_tackleTaken
+                            offside_ref_setOffsideMark(stadium, player_index, accel_r);
+#endif
+#if FREE_KICK_REFEREE_ENABLED
+                            // free_kick_ref_tackleTaken
+                            free_kick_ref_kickTaken(stadium, player_index, accel_r);
+#endif
+#if TOUCH_REFEREE_ENABLED
+                            // touch_ref_tackleTaken
+                            touch_ref_kickTaken(stadium, player_index, accel_r);
+#endif
+#if CATCH_REFEREE_ENABLED
+                            // catch_ref_tackleTaken
+                            catch_ref_kickTaken(stadium, player_index, accel_r);
+#endif
+#if FOUL_REFEREE_ENABLED
+                            // foul_ref_tackleTaken
+                            if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                            }
+                            else {
+                                bool detect_charge = false;
+                                bool detect_yellow = false;
+                                bool detect_red = false;
+                                ref_checkFoul(stadium, player_index, foul, &detect_charge, &detect_yellow, &detect_red);
+                                if (detect_red) {
+                                    // foul_ref_callRedCard(stadium, player_index);
+                                    foul_ref_callFoul(stadium, player_index);
+                                    // redCard(stadium, player_index);
+                                    if (stadium->players.enable[player_index]) {
+                                        player_discard(stadium, player_index);
+                                        stadium->players.state[player_index] &= ~STATE_YELLOW_CARD;
+                                        stadium->players.state[player_index] |= STATE_RED_CARD;
+                                        stadium->players.card_count[player_index] = 2;
+                                    }
+                                }
+                                else if (detect_yellow) {
+                                    // foul_ref_callYellowCard(stadium, player_index);
+                                    foul_ref_callFoul(stadium, player_index);
+                                    // yellowCard(stadium, player_index);
+                                    if (stadium->players.enable[player_index]) {
+                                        if (stadium->players.card_count[player_index] == 1) {
+                                            player_discard(stadium, player_index);
+                                            stadium->players.state[player_index] &= ~STATE_YELLOW_CARD;
+                                            stadium->players.state[player_index] |= STATE_RED_CARD;
+                                            stadium->players.card_count[player_index] = 2;
+                                        }
+                                        else {
+                                            stadium->players.state[player_index] |= STATE_YELLOW_CARD;
+                                            ++stadium->players.card_count[player_index];
+                                        }
+                                    }
+                                }
+                                else if (detect_charge)
+                                    foul_ref_callFoul(stadium, player_index);
+                            }
+#endif
+#if PENALTY_REFEREE_ENABLED
+                            // penalty_ref_tackleTaken
+                            if (!ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                            }
+                            else if (stadium->playmode == PM_PenaltyMiss || stadium->playmode == PM_PenaltyScore) {
+                            }
+                            else {
+                                bool detect_charge = false;
+                                bool detect_yellow = false;
+                                bool detect_red = false;
+                                ref_checkFoul(stadium, player_index, foul, &detect_charge, &detect_yellow, &detect_red);
+                                if (detect_charge || detect_yellow || detect_red) {
+                                    if (stadium->players.side[player_index] == stadium->penalty_ref_cur_pen_taker)
+                                        penalty_ref_penalty_foul(stadium, stadium->penalty_ref_cur_pen_taker);
+                                    else
+                                        penalty_ref_penalty_foul(stadium, -stadium->penalty_ref_cur_pen_taker);
+                                }
+                                else
+                                    penalty_ref_kickTaken(stadium, player_index, accel_r);
+                            }
+#endif
+#endif
+                        }
+                    }
+                    else {
+                        failedTackleTaken(stadium, player_index, foul);
+                        stadium->players.state[player_index] |= (STATE_TACKLE | STATE_TACKLE_FAULT);
+                    }
+                }
+                else {
+                    failedTackleTaken(stadium, player_index, foul);
+                    stadium->players.state[player_index] |= STATE_TACKLE_FAULT;
+                }
+            }
+        } else if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_GOALIE_CATCH) {
+            // goalieCatch(stadium, i, actions->body_action_param2[i]);
+            dir = NormalizeCatchAngle(dir);
+
+            stadium->players.command_done[player_index] = true;
+            stadium->players.state[player_index] |= STATE_CATCH;
+
+            //pfr: we should only be able to catch in PlayOn mode
+            //tom: actually the goalie can catch the ball in any playmode, but
+            //infringements should be awarded.  Maybe later.
+            if (catch_command_faults(stadium, player_index)) {
+                stadium->players.state[player_index] |= STATE_CATCH_FAULT;
+            } 
+            else {
+                // 2009-10-28 akiyama
+                // heterogeneous goalie model proposed by Thomas Gabel
+                stadium->players.goalie_catch_ban[player_index] = CATCH_BAN_CYCLE;
+
+                const float this_catch_area_delta = CATCHABLE_AREA_L 
+                    * (stadium->players.player_type[player_index].catchable_area_l_stretch - 1.0f);
+                const float this_catch_area_l_max = CATCHABLE_AREA_L + this_catch_area_delta;
+                const float this_catch_area_l_min = CATCHABLE_AREA_L - this_catch_area_delta;
+                float center_x = this_catch_area_l_max * 0.5f;
+                float center_y = 0.0f;
+                float size_x = this_catch_area_l_max;
+                float size_y = CATCHABLE_AREA_W;
+                const float max_catchable_left = center_x - size_x * 0.5f;
+                const float max_catchable_right = center_x + size_x * 0.5f;
+                const float max_catchable_top = center_y - size_y * 0.5f;
+                const float max_catchable_bottom = center_y + size_y * 0.5f;
+                center_x = this_catch_area_l_min * 0.5f;
+                center_y = 0.0f;
+                size_x = this_catch_area_l_min;
+                size_y = CATCHABLE_AREA_W;
+                const float min_catchable_left = center_x - size_x * 0.5f;
+                const float min_catchable_right = center_x + size_x * 0.5f;
+                const float min_catchable_top = center_y - size_y * 0.5f;
+                const float min_catchable_bottom = center_y + size_y * 0.5f;
+                const float catch_angle = stadium->players.angle_body_committed[player_index] + NormalizeMoment(dir);
+                float rotated_pos_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
+                float rotated_pos_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
+                rotate(&rotated_pos_x, &rotated_pos_y, -catch_angle);
+
+                if (!inArea(max_catchable_left, max_catchable_right, max_catchable_top, max_catchable_bottom, 
+                    rotated_pos_x, rotated_pos_y)) {
+                    stadium->players.state[player_index] |= STATE_CATCH_FAULT;
+                }
+                else {
+                    bool success = false;
+                    if (inArea(min_catchable_left, min_catchable_right, min_catchable_top, min_catchable_bottom, 
+                        rotated_pos_x, rotated_pos_y)) {
+                        //success = ( drand( 0, 1 ) <= SP.catchProb() );
+                        success = brand(&stadium->seed, CATCH_PROBABILITY);
+                        //std::cerr << M_stadium.time()
+                        //          << ": goalieCatch min_catchable ok" << std::endl;
+                    }
+                    else {
+                        float catch_prob = CATCH_PROBABILITY
+                            - CATCH_PROBABILITY * ((rotated_pos_x - this_catch_area_l_min) / (this_catch_area_l_max - this_catch_area_l_min));
+                        catch_prob = fminf(fmaxf(0.0f, catch_prob), 1.0f);
+
+                        //success = ( drand( 0, 1 ) <= catch_prob );
+                        success = brand(&stadium->seed, catch_prob);
+                        //std::cerr << M_stadium.time()
+                        //          << ": goalieCatch "
+                        //          << " dir=" << Rad2Deg( normalize_angle( angleBodyCommitted() + NormalizeMoment( dir ) ) )
+                        //          << " x=" << rotated_pos.x
+                        //          << " min_l=" << this_catch_area_l_min
+                        //          << " max_l=" << this_catch_area_l_max
+                        //          << " catch_prob=" << catch_prob << std::endl;
+                    }
+
+                    if (success) {
+                        float new_pos_x = stadium->ball_pos_x - stadium->players.pos_x[player_index];
+                        float new_pos_y = stadium->ball_pos_y - stadium->players.pos_y[player_index];
+                        float mag = r(new_pos_x, new_pos_y);
+                        // I would much prefer to cache the message of the catch command
+                        // to the end of the cycle and then do all the movements and
+                        // playmode changes there, but I feel that would be too much of a
+                        // depature from the current behaviour.
+                        mag -= BALL_SIZE + stadium->players.player_type[player_index].player_size;
+                        normalize(&new_pos_x, &new_pos_y, mag);
+                        stadium->players.pos_x[player_index] += new_pos_x;
+                        stadium->players.pos_y[player_index] += new_pos_y;
+                        stadium->players.angle_body[player_index] = th(new_pos_x, new_pos_y);
+                        stadium->players.vel_x[player_index] = 0.0f;
+                        stadium->players.vel_y[player_index] = 0.0f;
+                        // ballCaught(stadium, player_index);
+
+                        // mydiff
+                        // if ( ! Referee::isPenaltyShootOut( playmode() ) )
+                        // {
+                        //     std::string msg = "goalie_catch_ball_";
+                        //     msg += SideStr( catcher.side() );
+                        //     sendRefereeAudio( msg.c_str() );
+                        // }
+
+                        collisions(stadium);
+
+#if REFEREES_ENABLED
+                        ref_ballTouched(stadium, player_index);
+                        // ref_ballCaught(stadium, player_index);
+#if CATCH_REFEREE_ENABLED
+                        // catch_ref_ballCaught
+                        if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                        }
+                        // check handling violation
+                        else if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver
+                            && !ref_inPenaltyArea(stadium->players.side[player_index], stadium->ball_pos_x, stadium->ball_pos_y)) {
+                            catch_ref_callCatchFault(stadium, stadium->players.side[player_index], stadium->ball_pos_x, stadium->ball_pos_y);
+                        }
+                        else {
+                            bool award_free_kick = true;
+                            // check backpass violation
+                            if (BACK_PASSES
+                                && stadium->playmode != PM_AfterGoal
+                                && stadium->playmode != PM_TimeOver
+                                && stadium->catch_ref_last_back_passer_index != -1
+                                && stadium->players.side[stadium->catch_ref_last_back_passer_index] == stadium->players.side[player_index]) {
+                                if (stadium->catch_ref_last_back_passer_index == player_index
+                                    && stadium->catch_ref_before_last_back_passer_index != -1
+                                    && stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[player_index]) {
+                                    // no backpass violation, if last kicker is goalie itself and before kicker is opponent
+                                }
+                                else if (stadium->time == stadium->catch_ref_last_back_passer_time
+                                    && (stadium->catch_ref_before_last_back_passer_index == -1
+                                        || stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[player_index])) {
+                                    // no backpass violation. kick and catch are taken simultaneously
+                                }
+                                else {
+                                    setPlayerState(stadium, stadium->catch_ref_last_back_passer_index, STATE_BACK_PASS);
+                                    catch_ref_callBackPass(stadium, stadium->players.side[player_index]);
+                                    award_free_kick = false;
+                                }
+                            }
+
+                            if (award_free_kick) {
+                                stadium->catch_ref_last_back_passer_index = -1;
+                                stadium->catch_ref_before_last_back_passer_index = -1;
+                                ref_awardFreeKick(stadium, stadium->players.side[player_index], stadium->ball_pos_x, stadium->ball_pos_y);
+                            }
+                        }
+#endif
+#if PENALTY_REFEREE_ENABLED
+                        penalty_ref_ballCaught(stadium, player_index);
+#endif
+#endif
+
+                        if (stadium->playmode == PM_FreeKick)
+                            stadium->ball_catcher_index = player_index;
+                    }
+                    else {
+                        stadium->players.state[player_index] |= STATE_CATCH_FAULT;
+                        float vel_x = stadium->ball_vel_x;
+                        float vel_y = stadium->ball_vel_y;
+                        rotate(&vel_x, &vel_y, -catch_angle);
+                        vel_x = -vel_x;
+                        rotate(&vel_x, &vel_y, catch_angle);
+                        float accel_x = vel_x - stadium->ball_vel_x;
+                        float accel_y = vel_y - stadium->ball_vel_y;
+
+                        // std::cerr << M_stadium.time()
+                        //           << ": goalieCatch probabilistic failure."
+                        //           << " vel=" << M_stadium.ball().vel()
+                        //           << " new_vel=" << vel
+                        //           << " accel=" << accel
+                        //           << std::endl;
+
+                        // ballPunched(stadium, player_index, accel_x, accel_y);
+                        stadium->ball_accel_x += accel_x;
+                        stadium->ball_accel_y += accel_y;
+
+#if REFEREES_ENABLED
+                        ref_ballTouched(stadium, player_index);
+                        // ref_ballPunched(stadium, player_index);
+#if CATCH_REFEREE_ENABLED
+                        // catch_ref_ballPunched
+                        if (ref_isPenaltyShootOut(stadium, NEUTRAL)) {
+                        }
+
+                        // check handling violation
+                        else if (stadium->playmode != PM_AfterGoal && stadium->playmode != PM_TimeOver
+                            && !ref_inPenaltyArea(stadium->players.side[player_index], stadium->ball_pos_x, stadium->ball_pos_y)) {
+                            catch_ref_callCatchFault(stadium, stadium->players.side[player_index], stadium->ball_pos_x, stadium->ball_pos_y);
+                        }
+
+                        // check backpass violation
+                        else if (stadium->playmode != PM_AfterGoal
+                            && stadium->playmode != PM_TimeOver
+                            && stadium->time != stadium->catch_ref_last_back_passer_time
+                            && stadium->catch_ref_last_back_passer_index != -1
+                            && stadium->players.side[stadium->catch_ref_last_back_passer_index] == stadium->players.side[player_index]
+                            && BACK_PASSES) {
+                            if (stadium->catch_ref_last_back_passer_index == player_index
+                                && stadium->catch_ref_before_last_back_passer_index != -1
+                                && stadium->players.side[stadium->catch_ref_before_last_back_passer_index] != stadium->players.side[player_index]) {
+                                // no backpass violatoin, if last kicker is goalie itself and before kicker is opponent
+                            }
+                            else {
+                                setPlayerState(stadium, stadium->catch_ref_last_back_passer_index, STATE_BACK_PASS);
+                                catch_ref_callBackPass(stadium, stadium->players.side[player_index]);
+                            }
+                        }
+                        else {
+                            stadium->catch_ref_last_back_passer_index = -1;
+                            stadium->catch_ref_before_last_back_passer_index = -1;
+                        }
+#endif
+#if PENALTY_REFEREE_ENABLED
+                        // penalty_ref_ballPunched
+                        penalty_ref_ballCaught(stadium, player_index);
+#endif
+#endif
+                    }
+
+                    ++stadium->players.catch_count[player_index];
+                    stadium->players.goalie_moves_since_catch[player_index] = 0; // reset the number of times the goalie moved
+                }
+            }
+        } else if (actions->body_action_type[i] == RCSS2D_BODY_ACTION_MOVE) {
+            // move(stadium, player_index, x, y)
+            float x = actions->body_action_param1[i];
+            float y = actions->body_action_param2[i];
+            bool move_performed = false;
+            if (stadium->playmode == PM_BeforeKickOff ||
+                stadium->playmode == PM_AfterGoal
+                /* || M_stadium.playmode() == PM_PenaltySetup_Left */
+                /* || M_stadium.playmode() == PM_PenaltySetup_Right */) {
+                if (stadium->playmode == PM_BeforeKickOff
+                    && KICK_OFF_OFFSIDE
+                    && x >= -stadium->players.size[player_index]) {
+                    // mydiff
+                    // send( "(warning moving_to_opponent_field)" );
+                }
+
+                stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
+                stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
+                collisions(stadium);
+                move_performed = true;
+            }
+            else if (stadium->playmode == PM_FreeKick && stadium->ball_catcher_index == player_index) {
+                if (GOALIE_MAX_MOVES < 0 
+                    || stadium->players.goalie_moves_since_catch[player_index] < GOALIE_MAX_MOVES) {
+                    stadium->players.pos_x[player_index] = x * stadium->players.side[player_index];
+                    stadium->players.pos_y[player_index] = y * stadium->players.side[player_index];
+                    ++stadium->players.goalie_moves_since_catch[player_index];
+                    move_performed = true;
+                }
+                else {
+                    // mydiff
+                    // send( "(error too_many_moves)" );
+                }
+            }
+
+            if (move_performed) {
+                if (stadium->players.left_leg_command_type[player_index] == NONE)
+                    stadium->players.left_leg_command_type[player_index] = MOVE;
+                
+                if (stadium->players.right_leg_command_type[player_index] == NONE)
+                    stadium->players.right_leg_command_type[player_index] = MOVE;
+
+                stadium->players.command_done[player_index] = true;
+                stadium->players.move_count[player_index] += 1;
+            }
+        } else {
+            // no body action
         }
     }
-    else if (stadium->playmode != PM_BeforeKickOff && stadium->playmode != PM_TimeOver) {
-        incMovableObjects(stadium, NUM_PLAYERS);
-        stadium->time += 1;
-        stadium->stoppage_time = 0;
-        #if REFEREES_ENABLED
-        ref_analyse(stadium);
-        #endif
-        // mydiff
-        placePlayersInField(stadium);
-    }
-    else if (stadium->playmode == PM_TimeOver) {
-        stadium->stoppage_time += 1;
+
+    // neck turn commands
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        int player_index = i;
+        if (actions->neck_turn_moment[i] != 0) {
+            // turn_neck(stadium, i, actions->neck_turn_moment[i]);
+            float moment = actions->neck_turn_moment[i];
+            if (!stadium->players.turn_neck_done[player_index]) {
+                stadium->players.angle_neck[player_index] = NormalizeNeckAngle(stadium->players.angle_neck_committed[player_index] + NormalizeNeckMoment(moment));
+                stadium->players.turn_neck_count[player_index] += 1;
+                stadium->players.turn_neck_done[player_index] = true;
+            }
+        }
     }
 
-    //
+    // change view commands
+    for (int player_index = 0 ; player_index < NUM_PLAYERS ; player_index++) {
+        if (actions->change_view_width[player_index]) {
+            // change_view(Stadium *stadium, int player_index, ViewWidth viewWidth)
+            ViewWidth viewWidth = actions->new_view_width[player_index];
+            const float DEFAULT_VISIBLE_ANGLE = Deg2Rad(VISIBLE_ANGLE);
+
+            if (viewWidth == NARROW) {
+                // mydiff : M_synch_see is on by default since version 18 of rcssserver
+                // if (!M_synch_see) {
+                //     M_visible_angle = DEFAULT_VISIBLE_ANGLE / 2.0;
+                //     M_visual_send_interval = 2;
+                // }
+                // else {
+                stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (2.0f / 3.0f); // == sim_step / send_step
+                //M_visual_send_interval = (version() >= 18 ? 1 : 1);
+                stadium->players.visual_send_interval[player_index] = 1;
+                // }
+            }
+            else if (viewWidth == NORMAL) {
+                // mydiff
+                // if (!M_synch_see) {
+                //     M_visible_angle = DEFAULT_VISIBLE_ANGLE;
+                //     M_visual_send_interval = 4;
+                // }
+                // else {
+                stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (4.0f / 3.0f); // == 2 * sim_step / send_step
+                //M_visual_send_interval = (version() >= 18 ? 1 : 2);
+                stadium->players.visual_send_interval[player_index] = 2;
+                // }
+            }
+            else if (viewWidth == WIDE)
+            {
+                // mydiff
+                // if (!M_synch_see) {
+                //     M_visible_angle = DEFAULT_VISIBLE_ANGLE * 2.0;
+                //     M_visual_send_interval = 8;
+                // }
+                // else {
+                stadium->players.visible_angle[player_index] = DEFAULT_VISIBLE_ANGLE * (6.0f / 3.0f); // == 3 * sim_step / send_step
+                //M_visual_send_interval = (version() >= 18 ? 1 : 3);
+                stadium->players.visual_send_interval[player_index] = 3;
+                // }
+            }
+            else {
+                continue;
+            }
+
+            stadium->players.view_width[player_index] = viewWidth;
+            // mydiff : quality is always high since version 18
+            // M_high_quality = true;
+
+            stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
+                stadium->players.focus_dir[player_index],
+                +stadium->players.visible_angle[player_index] * 0.5f);
+
+            ++stadium->players.change_view_count[player_index];
+        }
+    }
+
+    // change focus commands
+    for (int player_index = 0 ; player_index < NUM_PLAYERS ; player_index++) {
+        if (actions->focus_change_moment_dist[player_index] != 0 || actions->focus_change_moment_dir[player_index] != 0) {
+            // change_focus(Stadium *stadium, int player_index, float moment_dist, float moment_dir)
+            float moment_dist = actions->focus_change_moment_dist[player_index];
+            float moment_dir = actions->focus_change_moment_dir[player_index];
+            stadium->players.focus_dist[player_index] = bound(0.0f,
+                stadium->players.focus_dist[player_index] + moment_dist,
+                40.0f);
+            stadium->players.focus_dir[player_index] = bound(-stadium->players.visible_angle[player_index] * 0.5f,
+                normalize_angle(stadium->players.focus_dir[player_index] + Deg2Rad(moment_dir)),
+                +stadium->players.visible_angle[player_index] * 0.5f);
+
+            ++stadium->players.change_focus_count[player_index];
+        }
+    }
+
+    // apply_legs_effects
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        if (!stadium->players.enable[i])
+            continue;
+
+        if (stadium->players.left_leg_command_type[i] != DASH && stadium->players.right_leg_command_type[i] != DASH)
+            continue;
+
+        stadium->players.dash_count[i] += 1;
+        float left_power = stadium->players.left_leg_dash_power[i];
+        float right_power = stadium->players.right_leg_dash_power[i];
+        float left_consumed_stamina = (left_power < 0.0f ? -left_power : left_power * 0.5);
+        float right_consumed_stamina = (right_power < 0.0f ? -right_power : right_power * 0.5);
+        float consumed_stamina = left_consumed_stamina + right_consumed_stamina;
+        if (consumed_stamina < 1.0e-5f)
+            continue;
+
+        consumed_stamina = fminf(consumed_stamina, stadium->players.stamina[i] + stadium->players.player_type[i].extra_stamina);
+        left_consumed_stamina = consumed_stamina * left_consumed_stamina / ( left_consumed_stamina + right_consumed_stamina );
+        right_consumed_stamina = consumed_stamina * right_consumed_stamina / ( left_consumed_stamina + right_consumed_stamina );
+        float left_accel_x, left_accel_y, right_accel_x, right_accel_y;
+        calcDashAccel(stadium, left_consumed_stamina, stadium->players.left_leg_dash_power[i],
+            stadium->players.left_leg_dash_dir[i], i, &left_accel_x, &left_accel_y);
+        calcDashAccel(stadium, right_consumed_stamina, stadium->players.right_leg_dash_power[i],
+            stadium->players.right_leg_dash_dir[i], i, &right_accel_x, &right_accel_y);
+        float body_unit_x, body_unit_y;
+        from_polar(1.0f, stadium->players.angle_body_committed[i], &body_unit_x, &body_unit_y);
+        float vel_l_x = stadium->players.vel_x[i] + left_accel_x;
+        float vel_l_y = stadium->players.vel_y[i] + left_accel_y;
+        float vel_r_x = stadium->players.vel_x[i] + right_accel_x;
+        float vel_r_y = stadium->players.vel_y[i] + right_accel_y;
+        const float vel_l_body = body_unit_x * vel_l_x + body_unit_y * vel_l_y;
+        const float vel_r_body = body_unit_x * vel_r_x + body_unit_y * vel_r_y;
+        float new_vel_x = (vel_r_x + vel_l_x) / 2.0f;
+        float new_vel_y = (vel_r_y + vel_l_y) / 2.0f;
+        stadium->players.accel_x[i] += new_vel_x - stadium->players.vel_x[i];
+        stadium->players.accel_y[i] += new_vel_y - stadium->players.vel_y[i];
+        if (stadium->players.left_leg_command_type[i] == DASH && stadium->players.right_leg_command_type[i] == DASH) {
+            float omega = (vel_l_body - vel_r_body) / ( stadium->players.player_type[i].player_size * 2.0f );
+            stadium->players.angle_body[i] = normalize_angle(stadium->players.angle_body_committed[i] +
+                (1.0f + drand(&stadium->seed, -stadium->players.randp[i], stadium->players.randp[i])) * omega);
+        }
+
+        stadium->players.stamina[i] = fmaxf(0.0f, stadium->players.stamina[i] - consumed_stamina);
+    }
+
+    // reset_command_flags
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        if (!stadium->players.enable[i]) 
+            continue;
+
+        if (stadium->players.kick_cycles[i] >= 0)
+            stadium->players.kick_cycles[i] -= 1;
+
+        if (stadium->players.dash_cycles[i] >= 0)
+            stadium->players.dash_cycles[i] -= 1;
+
+        if (stadium->players.tackle_cycles[i] > 0)
+            stadium->players.tackle_cycles[i] -= 1;
+
+        if (stadium->players.foul_cycles[i] > 0)
+            stadium->players.foul_cycles[i] -= 1;
+
+        if (stadium->players.kick_cycles[i] <= 0 && stadium->players.tackle_cycles[i] == 0 && stadium->players.foul_cycles[i] == 0)
+            stadium->players.command_done[i] = false;
+
+        stadium->players.turn_neck_done[i] = false;
+        stadium->players.done_received[i] = false;
+        stadium->players.left_leg_command_type[i] = NONE;
+        stadium->players.right_leg_command_type[i] = NONE;
+        stadium->players.left_leg_dash_power[i] = 0.0f;
+        stadium->players.right_leg_dash_power[i] = 0.0f;
+        stadium->players.left_leg_dash_dir[i] = 0.0f;
+        stadium->players.right_leg_dash_dir[i] = 0.0f;
+    }
+
+    // physics and game logic based on play mode
+    switch (stadium->playmode) {
+        case PM_TimeOver:
+            stadium->stoppage_time += 1;
+            break;
+        case PM_BeforeKickOff:
+        {
+            // turnMovableObjects
+            for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+                stadium->players.angle_body_committed[i] = stadium->players.angle_body[i];
+                stadium->players.angle_neck_committed[i] = stadium->players.angle_neck[i];
+                stadium->players.vel_x[i] = 0.0f;
+                stadium->players.vel_y[i] = 0.0f;
+                stadium->players.accel_x[i] = 0.0f;
+                stadium->players.accel_y[i] = 0.0f;
+            }
+            stadium->stoppage_time += 1;
+            #if REFEREES_ENABLED
+            ref_analyse(stadium);
+            #endif
+            break;
+        }
+        case PM_AfterGoal:
+        case PM_OffSide:
+        case PM_Illegal_Defense:
+        case PM_Foul_Charge:
+        case PM_Foul_Push:
+        case PM_Back_Pass:
+        case PM_Free_Kick_Fault:
+        case PM_CatchFault:
+        {
+            PlayMode pm = stadium->playmode;
+            stadium->ball_catcher_index = -1;
+            incMovableObjects(stadium, NUM_PLAYERS);
+            stadium->stoppage_time += 1;
+            #if REFEREES_ENABLED
+            ref_analyse(stadium);
+            #endif
+            // mydiff
+            placePlayersInField(stadium);
+            
+            if (pm != stadium->playmode)
+            {
+                stadium->time += 1;
+                stadium->stoppage_time = 0;
+            }
+            break;
+        }
+        default:
+        {
+            incMovableObjects(stadium, NUM_PLAYERS);
+            stadium->time += 1;
+            stadium->stoppage_time = 0;
+            #if REFEREES_ENABLED
+            ref_analyse(stadium);
+            #endif
+            // mydiff
+            placePlayersInField(stadium);
+        }
+    }
+
     // update stamina etc, reset player states
-    //
-    update_stamina_and_capacities_and_reset_states(stadium);
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        if (!stadium->players.enable[i]) 
+            continue;
+
+        // myo: updateStamina
+        if (stadium->players.stamina[i] <= RECOVER_DEC_THR * STAMINA_MAX) {
+            if (stadium->players.recovery[i] > RECOVER_MIN)
+                stadium->players.recovery[i] -= RECOVER_DEC;
+
+            if (stadium->players.recovery[i] < RECOVER_MIN)
+                stadium->players.recovery[i] = RECOVER_MIN;
+        }
+
+        if (stadium->players.stamina[i] <= EFFORT_DEC_THR * STAMINA_MAX) {
+            if (stadium->players.effort[i] > stadium->players.player_type[i].effort_min)
+                stadium->players.effort[i] -= EFFORT_DEC;
+
+            if (stadium->players.effort[i] < stadium->players.player_type[i].effort_min)
+                stadium->players.effort[i] = stadium->players.player_type[i].effort_min;
+        }
+
+        if (stadium->players.stamina[i] >= EFFORT_INC_THR * STAMINA_MAX) {
+            if (stadium->players.effort[i] < stadium->players.player_type[i].effort_max) {
+                stadium->players.effort[i] += EFFORT_INC;
+                if (stadium->players.effort[i] > stadium->players.player_type[i].effort_max)
+                    stadium->players.effort[i] = stadium->players.player_type[i].effort_max;
+            }
+        }
+
+        float stamina_inc = fminf(stadium->players.recovery[i] * stadium->players.player_type[i].stamina_inc_max, STAMINA_MAX - stadium->players.stamina[i]);
+        if (STAMINA_CAPACITY >= 0.0f) {
+            if (stamina_inc > stadium->players.stamina_capacity[i])
+                stamina_inc = stadium->players.stamina_capacity[i];
+        }
+
+        stadium->players.stamina[i] += stamina_inc;
+        if (stadium->players.stamina[i] > STAMINA_MAX)
+            stadium->players.stamina[i] = STAMINA_MAX;
+
+        if (STAMINA_CAPACITY >= 0.0f) {
+            stadium->players.stamina_capacity[i] -= stamina_inc;
+            if (stadium->players.stamina_capacity[i] < 0.0f)
+                stadium->players.stamina_capacity[i] = 0.0f;
+        }
+
+        // myo: updateCapacity
+        stadium->players.hear_capacity_from_teammate[i] += HEAR_INC;
+        if (stadium->players.hear_capacity_from_teammate[i] > (int)HEAR_MAX)
+            stadium->players.hear_capacity_from_teammate[i] = HEAR_MAX;
+
+        stadium->players.hear_capacity_from_opponent[i] += HEAR_INC;
+        if (stadium->players.hear_capacity_from_opponent[i] > (int)HEAR_MAX)
+            stadium->players.hear_capacity_from_opponent[i] = HEAR_MAX;
+
+        if (stadium->players.goalie_catch_ban[i] > 0 )
+            stadium->players.goalie_catch_ban[i] -= 1;
+
+        // myo: resetState
+        int state = (STATE_STAND | STATE_GOALIE | STATE_DISCARD | STATE_YELLOW_CARD | STATE_RED_CARD);
+        if (stadium->players.kick_cycles[i] > 0)
+            state |= (STATE_KICK | STATE_KICK_FAULT);
+
+        if (stadium->players.tackle_cycles[i] > 0)
+            state |= (STATE_TACKLE | STATE_TACKLE_FAULT);
+
+        if (stadium->players.foul_cycles[i] > 0)
+            state |= STATE_FOUL_CHARGED;
+
+        stadium->players.state[i] &= state;
+    }
+
+    // send visuals
+    for (int player_index = 0 ; player_index < NUM_PLAYERS ; player_index++) {
+        if (stadium->players.enable[player_index]) {
+            sendVisual(stadium, player_index);
+        }
+    }
 }
 
 PUF_FN void stadium_moveBall(Stadium* stadium, float x, float y, float velx, float vely) {
@@ -4446,25 +4138,6 @@ PUF_FN void stadium_recoveryPlayers(Stadium* stadium) {
         if (!stadium->players.enable[i]) continue;
         recoverAll(stadium, i);
     }
-}
-
-PUF_FN void setPlayerType(Stadium *stadium, int player_index, const int id) {
-    const MyHeteroPlayer *type = &stadium->player_types[id];
-    if (!type)
-        return;
-
-    // stadium->players.player_type_id[player_index] = id;
-    stadium->players.player_type[player_index] = *type;
-    stadium->players.max_speed[player_index] = stadium->players.player_type[player_index].player_speed_max;
-    stadium->players.decay[player_index] = stadium->players.player_type[player_index].player_decay;
-    stadium->players.size[player_index] = stadium->players.player_type[player_index].player_size;
-    stadium->players.kick_rand[player_index] = stadium->players.player_type[player_index].kick_rand;
-
-    // mydiff : actuator noise is disabled by default
-    // if ( ServerParam::instance().teamActuatorNoise() )
-    // {
-    //     stadium->players.kick_rand[player_index] *= team()->kickRandFactorTeam();
-    // }
 }
 
 void setDefaultObservationParams(MyHeteroPlayer *player_type) {
@@ -4509,159 +4182,101 @@ PUF_FN float hetero_player_delta(const float min, const float max, unsigned int 
     return drand(seed, min, max);
 }
 
-PUF_FN void hetero_player_init(MyHeteroPlayer *player_type, unsigned int *seed) {
-    const int MAX_TRIAL = 1000;
-    int trial = 0;
-    while ( ++trial <= MAX_TRIAL )
-    {
-        // trade-off player_speed_max with stamina_inc_max (actually unused)
-        float tmp_delta = hetero_player_delta(PLAYER_SPEED_MAX_DELTA_MIN, PLAYER_SPEED_MAX_DELTA_MAX, seed );
-        player_type->player_speed_max = PLAYER_SPEED_MAX + tmp_delta;
-        if ( player_type->player_speed_max <= 0.0 ) continue;
-        player_type->stamina_inc_max = STAMINA_INC_MAX + tmp_delta * STAMINA_INC_MAX_DELTA_FACTOR;
-        if ( player_type->stamina_inc_max <= 0.0 ) continue;
-
-        // trade-off player_decay with inertia_moment
-        tmp_delta = hetero_player_delta(PLAYER_DECAY_DELTA_MIN, PLAYER_DECAY_DELTA_MAX, seed);
-        player_type->player_decay = PLAYER_DECAY + tmp_delta;
-        if ( player_type->player_decay <= 0.0 ) continue;
-        player_type->inertia_moment = INERTIA_MOMENT + tmp_delta * INERTIA_MOMENT_DELTA_FACTOR;
-        if ( player_type->inertia_moment < 0.0 ) continue;
-
-        // trade-off dash_power_rate with player_size (actually unused)
-        tmp_delta = hetero_player_delta(DASH_POWER_RATE_DELTA_MIN, DASH_POWER_RATE_DELTA_MAX, seed);
-        player_type->dash_power_rate = DASH_POWER_RATE + tmp_delta;
-        if ( player_type->dash_power_rate <= 0.0 ) continue;
-        player_type->player_size = PLAYER_SIZE + tmp_delta * PLAYER_SIZE_DELTA_FACTOR;
-        if ( player_type->player_size <= 0.0 ) continue;
-
-        // trade-off stamina_inc_max with dash_power_rate
-        tmp_delta = hetero_player_delta(NEW_DASH_POWER_RATE_DELTA_MIN, NEW_DASH_POWER_RATE_DELTA_MAX, seed);
-        player_type->dash_power_rate = DASH_POWER_RATE + tmp_delta;
-        if ( player_type->dash_power_rate <= 0.0 ) continue;
-        player_type->stamina_inc_max = STAMINA_INC_MAX + tmp_delta * NEW_STAMINA_INC_MAX_DELTA_FACTOR;
-        if ( player_type->stamina_inc_max <= 0.0 ) continue;
-
-        // trade-off kickable_margin with kick_rand
-        tmp_delta = hetero_player_delta(KICKABLE_MARGIN_DELTA_MIN, KICKABLE_MARGIN_DELTA_MAX, seed);
-        player_type->kickable_margin = KICKABLE_MARGIN + tmp_delta;
-        if ( player_type->kickable_margin <= 0.0 ) continue;
-        player_type->kick_rand = KICK_RAND + tmp_delta * KICK_RAND_DELTA_FACTOR;
-        if ( player_type->kick_rand < 0.0 ) continue;
-
-        // trade-off extra_stamina with effort_{min,max}
-        tmp_delta = hetero_player_delta(EXTRA_STAMINA_DELTA_MIN, EXTRA_STAMINA_DELTA_MAX, seed);
-        player_type->extra_stamina = EXTRA_STAMINA + tmp_delta;
-        if ( player_type->extra_stamina < 0.0 ) continue;
-        player_type->effort_max = EFFORT_INIT + tmp_delta * EFFORT_MAX_DELTA_FACTOR;
-        player_type->effort_min = EFFORT_MIN  + tmp_delta * EFFORT_MIN_DELTA_FACTOR;
-        if ( player_type->effort_max <= 0.0 ) continue;
-        if ( player_type->effort_min <= 0.0 ) continue;
-
-        // v14
-        // trade-off kick_power_rate with foul_detect_probability
-        tmp_delta = hetero_player_delta(KICK_POWER_RATE_DELTA_MIN, KICK_POWER_RATE_DELTA_MAX, seed);
-        player_type->kick_power_rate = KICK_POWER_RATE + tmp_delta;
-        player_type->foul_detect_probability = FOUL_DETECT_PROBABILITY + tmp_delta * FOUL_DETECT_PROBABILITY_DELTA_FACTOR;
-
-        // trade-off catchable_area_l with catch probability
-        tmp_delta = hetero_player_delta(CATCHABLE_AREA_L_STRETCH_MIN, CATCHABLE_AREA_L_STRETCH_MAX, seed);
-        player_type->catchable_area_l_stretch = tmp_delta;
-        
-        setDefaultObservationParams(player_type);
-        // mydiff
-        // setDefaultGaussianObservationParams();
-
-        //
-        float real_speed_max = ( MAX_POWER * player_type->dash_power_rate * player_type->effort_max ) / ( 1.0 - player_type->player_decay );
-        if (PLAYER_SPEED_MAX_MIN - EPS < real_speed_max && real_speed_max < player_type->player_speed_max + EPS)
-            break;
-    }
-
-    if ( trial > MAX_TRIAL )
-    {
-        // printf("HeteroPlayer set default parameters.\n");
-        hetero_player_setDefault(player_type);
-    }
-}
-
-PUF_FN void reset_player(Stadium *stadium, int player_index) {
-    stadium->players.pos_x[player_index] = -(stadium->players.unum[player_index] * 3 * stadium->players.side[player_index]);
-    stadium->players.pos_y[player_index] = -PITCH_WIDTH / 2.0f - 3.0f;
-    stadium->players.vel_x[player_index] = 0.0f;
-    stadium->players.vel_y[player_index] = 0.0f;
-    stadium->players.accel_x[player_index] = 0.0f;
-    stadium->players.accel_y[player_index] = 0.0f;
-
-    stadium->players.angle_body[player_index] = 0.0f;
-    stadium->players.angle_body_committed[player_index] = stadium->players.side[player_index] == LEFT ? TEAM_L_DIRECTION : TEAM_R_DIRECTION;
-    stadium->players.angle_neck[player_index] = 0.0f;
-    stadium->players.angle_neck_committed[player_index] = 0.0f;
-    
-    stadium->players.post_collision_pos_x[player_index] = 0.0f;
-    stadium->players.post_collision_pos_y[player_index] = 0.0f;
-    stadium->players.collision_count[player_index] = 0;
-    stadium->players.collided[player_index] = false;
-
-    stadium->players.ball_collide[player_index] = false;
-    stadium->players.player_collide[player_index] = false;
-    stadium->players.post_collide[player_index] = false;
-
-    stadium->players.command_done[player_index] = false;
-    stadium->players.turn_neck_done[player_index] = false;
-    stadium->players.done_received[player_index] = false;
-
-    stadium->players.left_leg_command_type[player_index] = NONE;
-    stadium->players.right_leg_command_type[player_index] = NONE;
-    stadium->players.left_leg_dash_power[player_index] = 0.0f;
-    stadium->players.right_leg_dash_power[player_index] = 0.0f;
-    stadium->players.left_leg_dash_dir[player_index] = 0.0f;
-    stadium->players.right_leg_dash_dir[player_index] = 0.0f;
-
-    stadium->players.kick_cycles[player_index] = 0;
-    stadium->players.dash_cycles[player_index] = 0;
-    stadium->players.tackle_cycles[player_index] = 0;
-    stadium->players.foul_cycles[player_index] = 0;
-
-    stadium->players.focus_dist[player_index] = 0.0f;
-    stadium->players.focus_dir[player_index] = 0.0f;
-    change_view(stadium, player_index, NORMAL);
-
-    stadium->players.kick_count[player_index] = 0;
-    stadium->players.dash_count[player_index] = 0;
-    stadium->players.tackle_count[player_index] = 0;
-    stadium->players.foul_count[player_index] = 0;
-    stadium->players.turn_count[player_index] = 0;
-    stadium->players.catch_count[player_index] = 0;
-    stadium->players.move_count[player_index] = 0;
-    stadium->players.turn_neck_count[player_index] = 0;
-    stadium->players.change_focus_count[player_index] = 0;
-    stadium->players.change_view_count[player_index] = 0;
-    stadium->players.card_count[player_index] = 0;
-
-    stadium->players.goalie_catch_ban[player_index] = 0;
-    stadium->players.goalie_moves_since_catch[player_index] = 0;
-
-    stadium->players.max_accel[player_index] = PLAYER_ACCEL_MAX;
-    setPlayerType(stadium, player_index, 0);
-    recoverAll(stadium, player_index);
-
-    stadium->players.state[player_index] = STATE_STAND;
-    stadium->players.enable[player_index] = true;
-    if (stadium->players.goalie[player_index])
-        stadium->players.state[player_index] |= STATE_GOALIE;
-
-    stadium->players.randp[player_index] = PLAYER_RAND;
-}
-
 PUF_FN void stadium_reset(Stadium *stadium) {
     stadium->time = 0;
     stadium->stoppage_time = 0;
     stadium->last_playon_start = -1;
     stadium->kick_off_side = LEFT;
 
-    for (int i = 0 ; i < NUM_PLAYERS ; i++)
-        reset_player(stadium, i);
+    for (int i = 0 ; i < NUM_PLAYERS ; i++) {
+        // reset_player(stadium, i);
+        stadium->players.pos_x[i] = -(stadium->players.unum[i] * 3 * stadium->players.side[i]);
+        stadium->players.pos_y[i] = -PITCH_WIDTH / 2.0f - 3.0f;
+        stadium->players.vel_x[i] = 0.0f;
+        stadium->players.vel_y[i] = 0.0f;
+        stadium->players.accel_x[i] = 0.0f;
+        stadium->players.accel_y[i] = 0.0f;
+
+        stadium->players.angle_body[i] = 0.0f;
+        stadium->players.angle_body_committed[i] = stadium->players.side[i] == LEFT ? TEAM_L_DIRECTION : TEAM_R_DIRECTION;
+        stadium->players.angle_neck[i] = 0.0f;
+        stadium->players.angle_neck_committed[i] = 0.0f;
+        
+        stadium->players.post_collision_pos_x[i] = 0.0f;
+        stadium->players.post_collision_pos_y[i] = 0.0f;
+        stadium->players.collision_count[i] = 0;
+        stadium->players.collided[i] = false;
+
+        stadium->players.ball_collide[i] = false;
+        stadium->players.player_collide[i] = false;
+        stadium->players.post_collide[i] = false;
+
+        stadium->players.command_done[i] = false;
+        stadium->players.turn_neck_done[i] = false;
+        stadium->players.done_received[i] = false;
+
+        stadium->players.left_leg_command_type[i] = NONE;
+        stadium->players.right_leg_command_type[i] = NONE;
+        stadium->players.left_leg_dash_power[i] = 0.0f;
+        stadium->players.right_leg_dash_power[i] = 0.0f;
+        stadium->players.left_leg_dash_dir[i] = 0.0f;
+        stadium->players.right_leg_dash_dir[i] = 0.0f;
+
+        stadium->players.kick_cycles[i] = 0;
+        stadium->players.dash_cycles[i] = 0;
+        stadium->players.tackle_cycles[i] = 0;
+        stadium->players.foul_cycles[i] = 0;
+
+        stadium->players.focus_dist[i] = 0.0f;
+        stadium->players.focus_dir[i] = 0.0f;
+        // change_view(stadium, i, NORMAL);
+        const float DEFAULT_VISIBLE_ANGLE = Deg2Rad(VISIBLE_ANGLE);
+        stadium->players.visible_angle[i] = DEFAULT_VISIBLE_ANGLE * (4.0f / 3.0f); // == 2 * sim_step / send_step
+        stadium->players.visual_send_interval[i] = 2;
+        stadium->players.view_width[i] = NORMAL;
+        stadium->players.focus_dir[i] = bound(-stadium->players.visible_angle[i] * 0.5f,
+            stadium->players.focus_dir[i],
+            +stadium->players.visible_angle[i] * 0.5f);
+
+        stadium->players.kick_count[i] = 0;
+        stadium->players.dash_count[i] = 0;
+        stadium->players.tackle_count[i] = 0;
+        stadium->players.foul_count[i] = 0;
+        stadium->players.turn_count[i] = 0;
+        stadium->players.catch_count[i] = 0;
+        stadium->players.move_count[i] = 0;
+        stadium->players.turn_neck_count[i] = 0;
+        stadium->players.change_focus_count[i] = 0;
+        stadium->players.change_view_count[i] = 0;
+        stadium->players.card_count[i] = 0;
+
+        stadium->players.goalie_catch_ban[i] = 0;
+        stadium->players.goalie_moves_since_catch[i] = 0;
+
+        stadium->players.max_accel[i] = PLAYER_ACCEL_MAX;
+        // setPlayerType(stadium, i, 0);
+        // stadium->players.player_type_id[i] = id;
+        stadium->players.player_type[i] = stadium->player_types[0];
+        stadium->players.max_speed[i] = stadium->players.player_type[i].player_speed_max;
+        stadium->players.decay[i] = stadium->players.player_type[i].player_decay;
+        stadium->players.size[i] = stadium->players.player_type[i].player_size;
+        stadium->players.kick_rand[i] = stadium->players.player_type[i].kick_rand;
+
+        // mydiff : actuator noise is disabled by default
+        // if ( ServerParam::instance().teamActuatorNoise() )
+        // {
+        //     stadium->players.kick_rand[i] *= team()->kickRandFactorTeam();
+        // }
+        
+        recoverAll(stadium, i);
+
+        stadium->players.state[i] = STATE_STAND;
+        stadium->players.enable[i] = true;
+        if (stadium->players.goalie[i])
+            stadium->players.state[i] |= STATE_GOALIE;
+
+        stadium->players.randp[i] = PLAYER_RAND;
+    }
 
     stadium->ball_catcher_index = -1;
 
@@ -4764,7 +4379,15 @@ PUF_FN void stadium_reset(Stadium *stadium) {
 
 void addFlag(Stadium *stadium, flag_t flag) {
     // add goal to stadium
-    addLandmark(stadium, flag);
+    // addLandmark(stadium, flag);
+    if (flag.id == G_L || flag.id == G_R) {
+        stadium->goals.pos_x[stadium->goals_size] = flag.x;
+        stadium->goals.pos_y[stadium->goals_size] = flag.y;
+        stadium->goals_size++;
+    }
+    stadium->landmarks.pos_x[stadium->landmarks_size] = flag.x;
+    stadium->landmarks.pos_y[stadium->landmarks_size] = flag.y;
+    stadium->landmarks_size++;
 }
 
 flag_t percentify(const rect_t rect, const bool dox, const bool doy, const flag_t flag) {
@@ -4814,7 +4437,29 @@ rect_t percentify_rect(const rect_t rect, const bool dostartx, const bool dostar
     return dest;
 }
 
-void loadDefaultLandmarks(Stadium *stadium) {
+PUF_FN void stadium_init(Stadium *stadium, unsigned int seed, unsigned int left_players_count, unsigned int right_players_count, 
+    bool left_goalie_enabled, bool right_goalie_enabled) {
+    assert(left_players_count + right_players_count == NUM_PLAYERS 
+        && "left players count + right players count should be equal to NUM_PLAYERS");
+    
+    stadium->seed = seed;
+
+    // init field
+    stadium->goals_size = 0;
+    stadium->landmarks_size = 0;
+    stadium->lines.pos_x[0] = -PITCH_LENGTH / 2.0f;
+    stadium->lines.pos_y[0] = 0.0f;
+    stadium->lines.line_id[0] = LINE_L;
+    stadium->lines.pos_x[1] = PITCH_LENGTH / 2.0f;
+    stadium->lines.pos_y[1] = 0.0f;
+    stadium->lines.line_id[1] = LINE_R;
+    stadium->lines.pos_x[2] = -PITCH_WIDTH / 2.0f;
+    stadium->lines.pos_y[2] = 0.0f;
+    stadium->lines.line_id[2] = LINE_T;
+    stadium->lines.pos_x[3] = PITCH_WIDTH / 2.0f;
+    stadium->lines.pos_y[3] = 0.0f;
+    stadium->lines.line_id[3] = LINE_B;
+    // loadDefaultLandmarks(stadium);
     const rect_t DEF_PITCH = { -52.5, -34.0, 52.5, 34.0 };
     const goal_mouth_t GOAL_MOUTH_R = { 'r', -7.01, 7.01 };
     const goal_mouth_t GOAL_MOUTH_L = { 'l', -7.01, 7.01 };
@@ -4937,35 +4582,83 @@ void loadDefaultLandmarks(Stadium *stadium) {
     addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_10));
     addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_20));
     addFlag(stadium, percentify(OUTER_PITCH, true, false, FLAG_L_B_30));
-}
-
-PUF_FN void stadium_init(Stadium *stadium, unsigned int seed, unsigned int left_players_count, unsigned int right_players_count, 
-    bool left_goalie_enabled, bool right_goalie_enabled) {
-    assert(left_players_count + right_players_count == NUM_PLAYERS 
-        && "left players count + right players count should be equal to NUM_PLAYERS");
-    
-    stadium->seed = seed;
-
-    // init field
-    stadium->goals_size = 0;
-    stadium->landmarks_size = 0;
-    stadium->line_l.pos_x = -PITCH_LENGTH / 2.0f;
-    stadium->line_l.pos_y = 0.0f;
-    stadium->line_l.line_id = LINE_L;
-    stadium->line_r.pos_x = PITCH_LENGTH / 2.0f;
-    stadium->line_r.pos_y = 0.0f;
-    stadium->line_r.line_id = LINE_R;
-    stadium->line_t.pos_x = -PITCH_WIDTH / 2.0f;
-    stadium->line_t.pos_y = 0.0f;
-    stadium->line_t.line_id = LINE_T;
-    stadium->line_b.pos_x = PITCH_WIDTH / 2.0f;
-    stadium->line_b.pos_y = 0.0f;
-    stadium->line_b.line_id = LINE_B;
-    loadDefaultLandmarks(stadium);
 
     hetero_player_setDefault(&stadium->player_types[0]);
     for (int i = 1; i < PLAYER_TYPES; i++) {
-        hetero_player_init(&stadium->player_types[i], &stadium->seed);
+        // hetero_player_init(&stadium->player_types[i], &stadium->seed);
+        const int MAX_TRIAL = 1000;
+        int trial = 0;
+        while ( ++trial <= MAX_TRIAL )
+        {
+            // trade-off player_speed_max with stamina_inc_max (actually unused)
+            float tmp_delta = hetero_player_delta(PLAYER_SPEED_MAX_DELTA_MIN, PLAYER_SPEED_MAX_DELTA_MAX, &stadium->seed );
+            stadium->player_types[i].player_speed_max = PLAYER_SPEED_MAX + tmp_delta;
+            if ( stadium->player_types[i].player_speed_max <= 0.0 ) continue;
+            stadium->player_types[i].stamina_inc_max = STAMINA_INC_MAX + tmp_delta * STAMINA_INC_MAX_DELTA_FACTOR;
+            if ( stadium->player_types[i].stamina_inc_max <= 0.0 ) continue;
+
+            // trade-off player_decay with inertia_moment
+            tmp_delta = hetero_player_delta(PLAYER_DECAY_DELTA_MIN, PLAYER_DECAY_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].player_decay = PLAYER_DECAY + tmp_delta;
+            if ( stadium->player_types[i].player_decay <= 0.0 ) continue;
+            stadium->player_types[i].inertia_moment = INERTIA_MOMENT + tmp_delta * INERTIA_MOMENT_DELTA_FACTOR;
+            if ( stadium->player_types[i].inertia_moment < 0.0 ) continue;
+
+            // trade-off dash_power_rate with player_size (actually unused)
+            tmp_delta = hetero_player_delta(DASH_POWER_RATE_DELTA_MIN, DASH_POWER_RATE_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].dash_power_rate = DASH_POWER_RATE + tmp_delta;
+            if ( stadium->player_types[i].dash_power_rate <= 0.0 ) continue;
+            stadium->player_types[i].player_size = PLAYER_SIZE + tmp_delta * PLAYER_SIZE_DELTA_FACTOR;
+            if ( stadium->player_types[i].player_size <= 0.0 ) continue;
+
+            // trade-off stamina_inc_max with dash_power_rate
+            tmp_delta = hetero_player_delta(NEW_DASH_POWER_RATE_DELTA_MIN, NEW_DASH_POWER_RATE_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].dash_power_rate = DASH_POWER_RATE + tmp_delta;
+            if ( stadium->player_types[i].dash_power_rate <= 0.0 ) continue;
+            stadium->player_types[i].stamina_inc_max = STAMINA_INC_MAX + tmp_delta * NEW_STAMINA_INC_MAX_DELTA_FACTOR;
+            if ( stadium->player_types[i].stamina_inc_max <= 0.0 ) continue;
+
+            // trade-off kickable_margin with kick_rand
+            tmp_delta = hetero_player_delta(KICKABLE_MARGIN_DELTA_MIN, KICKABLE_MARGIN_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].kickable_margin = KICKABLE_MARGIN + tmp_delta;
+            if ( stadium->player_types[i].kickable_margin <= 0.0 ) continue;
+            stadium->player_types[i].kick_rand = KICK_RAND + tmp_delta * KICK_RAND_DELTA_FACTOR;
+            if ( stadium->player_types[i].kick_rand < 0.0 ) continue;
+
+            // trade-off extra_stamina with effort_{min,max}
+            tmp_delta = hetero_player_delta(EXTRA_STAMINA_DELTA_MIN, EXTRA_STAMINA_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].extra_stamina = EXTRA_STAMINA + tmp_delta;
+            if ( stadium->player_types[i].extra_stamina < 0.0 ) continue;
+            stadium->player_types[i].effort_max = EFFORT_INIT + tmp_delta * EFFORT_MAX_DELTA_FACTOR;
+            stadium->player_types[i].effort_min = EFFORT_MIN  + tmp_delta * EFFORT_MIN_DELTA_FACTOR;
+            if ( stadium->player_types[i].effort_max <= 0.0 ) continue;
+            if ( stadium->player_types[i].effort_min <= 0.0 ) continue;
+
+            // v14
+            // trade-off kick_power_rate with foul_detect_probability
+            tmp_delta = hetero_player_delta(KICK_POWER_RATE_DELTA_MIN, KICK_POWER_RATE_DELTA_MAX, &stadium->seed);
+            stadium->player_types[i].kick_power_rate = KICK_POWER_RATE + tmp_delta;
+            stadium->player_types[i].foul_detect_probability = FOUL_DETECT_PROBABILITY + tmp_delta * FOUL_DETECT_PROBABILITY_DELTA_FACTOR;
+
+            // trade-off catchable_area_l with catch probability
+            tmp_delta = hetero_player_delta(CATCHABLE_AREA_L_STRETCH_MIN, CATCHABLE_AREA_L_STRETCH_MAX, &stadium->seed);
+            stadium->player_types[i].catchable_area_l_stretch = tmp_delta;
+            
+            setDefaultObservationParams(&stadium->player_types[i]);
+            // mydiff
+            // setDefaultGaussianObservationParams();
+
+            //
+            float real_speed_max = ( MAX_POWER * stadium->player_types[i].dash_power_rate * stadium->player_types[i].effort_max ) / ( 1.0 - stadium->player_types[i].player_decay );
+            if (PLAYER_SPEED_MAX_MIN - EPS < real_speed_max && real_speed_max < stadium->player_types[i].player_speed_max + EPS)
+                break;
+        }
+
+        if ( trial > MAX_TRIAL )
+        {
+            // printf("HeteroPlayer set default parameters.\n");
+            hetero_player_setDefault(&stadium->player_types[i]);
+        }
     }
 
     for (int i = 0 ; i < left_players_count ; i++) {
