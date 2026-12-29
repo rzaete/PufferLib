@@ -16,27 +16,28 @@
 #define X_SCALE ((float)PITCH_LENGTH_TOTAL / 2.0f)
 #define Y_SCALE ((float)PITCH_WIDTH_TOTAL / 2.0f)
 
-#include "basics/math_utils.h"
-#include "basics/puf_fn.h"
-#include "rcss_engine/gameplay.h"
-#include "rcss_engine/stadium.h"
+#include "basics/math_utils.c"
+#include "basics/rcss_fn.c"
+#include "core/gameplay.c"
+#include "core/stadium.c"
 #include "rl_types.h"
 
-PUF_FN void pack_time_obs(int current_tick, int max_ticks, float *obs, int *idx) {
+RCSS_FN void pack_time_obs(int current_tick, int max_ticks, float *obs, int *idx) {
     obs[(*idx)++] = (float)current_tick / max_ticks;
 }
 
-PUF_FN void pack_stadium_time_obs(Stadium *stadium, int end_time, float *obs, int *idx) {
-    obs[(*idx)++] = (float)stadium->time / end_time;
+RCSS_FN void pack_stadium_time_obs(const Stadiums *stadiums, int stadium_index, int end_time, float *obs, int *idx) {
+    obs[(*idx)++] = (float)stadiums->time[stadium_index] / end_time;
 }
 
-PUF_FN void pack_playmode_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
-    const int s = stadium->players.side[player_index];
-    obs[(*idx)++] = (float)stadium->playmode / PM_MAX;
-    obs[(*idx)++] = s * (float)stadium->playmode_side;
+RCSS_FN void pack_playmode_obs(const Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    const int s = stadiums->players.side[p];
+    obs[(*idx)++] = (float)stadiums->playmode[stadium_index] / PM_MAX;
+    obs[(*idx)++] = s * (float)stadiums->playmode_side[stadium_index];
 }
 
-PUF_FN void pack_heading_obs(float body_rad, int s, float *obs, int *idx) {
+RCSS_FN void pack_heading_obs(float body_rad, int s, float *obs, int *idx) {
     float body = normalize_angle(body_rad);
     if (s < 0)
         body = normalize_angle(body + MY_PIf);
@@ -44,45 +45,50 @@ PUF_FN void pack_heading_obs(float body_rad, int s, float *obs, int *idx) {
     obs[(*idx)++] = sinf(body);
 }
 
-PUF_FN void pack_relative_ball_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
-    const int s = stadium->players.side[player_index];
-    obs[(*idx)++] = s * (stadium->ball_pos_x - stadium->players.pos_x[player_index]) / PITCH_LENGTH_TOTAL;
-    obs[(*idx)++] = s * (stadium->ball_pos_y - stadium->players.pos_y[player_index]) / PITCH_WIDTH_TOTAL;
-    obs[(*idx)++] = s * stadium->ball_vel_x / BALL_SPEED_MAX;
-    obs[(*idx)++] = s * stadium->ball_vel_y / BALL_SPEED_MAX;
+RCSS_FN void pack_relative_ball_obs(const Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    const int s = stadiums->players.side[p];
+    obs[(*idx)++] = s * (stadiums->ball_pos_x[stadium_index] - stadiums->players.pos_x[p]) / PITCH_LENGTH_TOTAL;
+    obs[(*idx)++] = s * (stadiums->ball_pos_y[stadium_index] - stadiums->players.pos_y[p]) / PITCH_WIDTH_TOTAL;
+    obs[(*idx)++] = s * stadiums->ball_vel_x[stadium_index] / BALL_SPEED_MAX;
+    obs[(*idx)++] = s * stadiums->ball_vel_y[stadium_index] / BALL_SPEED_MAX;
 }
 
-PUF_FN void pack_relative_player_obs(Stadium *stadium, int player_index, int other_index, float *obs, int *idx) {
-    const int s = stadium->players.side[player_index];
-    obs[(*idx)++] = s * (stadium->players.pos_x[other_index] - stadium->players.pos_x[player_index]) / PITCH_LENGTH_TOTAL;
-    obs[(*idx)++] = s * (stadium->players.pos_y[other_index] - stadium->players.pos_y[player_index]) / PITCH_WIDTH_TOTAL;
-    obs[(*idx)++] = s * stadium->players.vel_x[other_index] / PLAYER_SPEED_MAX;
-    obs[(*idx)++] = s * stadium->players.vel_y[other_index] / PLAYER_SPEED_MAX;
-    pack_heading_obs(stadium->players.angle_body_committed[other_index], s, obs, idx);
-    obs[(*idx)++] = s * stadium->players.side[other_index];
-    obs[(*idx)++] = stadium->players.card_count[other_index];
-    obs[(*idx)++] = stadium->players.goalie[other_index];
+RCSS_FN void pack_relative_player_obs(const Stadiums *stadiums, int stadium_index, int player_index, int other_index, float *obs, int *idx) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    int o = STADIUM_PLAYER_INDEX(stadium_index, other_index);
+    const int s = stadiums->players.side[p];
+    obs[(*idx)++] = s * (stadiums->players.pos_x[o] - stadiums->players.pos_x[p]) / PITCH_LENGTH_TOTAL;
+    obs[(*idx)++] = s * (stadiums->players.pos_y[o] - stadiums->players.pos_y[p]) / PITCH_WIDTH_TOTAL;
+    obs[(*idx)++] = s * stadiums->players.vel_x[o] / PLAYER_SPEED_MAX;
+    obs[(*idx)++] = s * stadiums->players.vel_y[o] / PLAYER_SPEED_MAX;
+    pack_heading_obs(stadiums->players.angle_body_committed[o], s, obs, idx);
+    obs[(*idx)++] = s * stadiums->players.side[o];
+    obs[(*idx)++] = stadiums->players.card_count[o];
+    obs[(*idx)++] = stadiums->players.goalie[o];
 }
 
-PUF_FN void pack_player_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
-    const int s = stadium->players.side[player_index];
-    obs[(*idx)++] = s * stadium->players.pos_x[player_index] / X_SCALE;
-    obs[(*idx)++] = s * stadium->players.pos_y[player_index] / Y_SCALE;
-    obs[(*idx)++] = s * stadium->players.vel_x[player_index] / PLAYER_SPEED_MAX;
-    obs[(*idx)++] = s * stadium->players.vel_y[player_index] / PLAYER_SPEED_MAX;
-    pack_heading_obs(stadium->players.angle_body_committed[player_index], s, obs, idx);
-    obs[(*idx)++] = s * stadium->players.side[player_index];
-    obs[(*idx)++] = stadium->players.card_count[player_index];
-    obs[(*idx)++] = stadium->players.goalie[player_index];
+RCSS_FN void pack_player_obs(const Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    const int s = stadiums->players.side[p];
+    obs[(*idx)++] = s * stadiums->players.pos_x[p] / X_SCALE;
+    obs[(*idx)++] = s * stadiums->players.pos_y[p] / Y_SCALE;
+    obs[(*idx)++] = s * stadiums->players.vel_x[p] / PLAYER_SPEED_MAX;
+    obs[(*idx)++] = s * stadiums->players.vel_y[p] / PLAYER_SPEED_MAX;
+    pack_heading_obs(stadiums->players.angle_body_committed[p], s, obs, idx);
+    obs[(*idx)++] = s * stadiums->players.side[p];
+    obs[(*idx)++] = stadiums->players.card_count[p];
+    obs[(*idx)++] = stadiums->players.goalie[p];
 }
 
-PUF_FN void pack_self_stamina_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
-    obs[(*idx)++] = stadium->players.stamina[player_index] / STAMINA_MAX;
-    obs[(*idx)++] = stadium->players.effort[player_index]; // already ~[effort_min, 1]
-    obs[(*idx)++] = stadium->players.stamina_capacity[player_index] / STAMINA_CAPACITY;
+RCSS_FN void pack_self_stamina_obs(const Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    obs[(*idx)++] = stadiums->players.stamina[p] / STAMINA_MAX;
+    obs[(*idx)++] = stadiums->players.effort[p]; // already ~[effort_min, 1]
+    obs[(*idx)++] = stadiums->players.stamina_capacity[p] / STAMINA_CAPACITY;
 }
 
-static void pack_auxiliary_obs(Stadium *stadium, int player_index, float *obs, int *idx) {
+static void pack_auxiliary_obs(Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
     // float ball_ang = angleFromBody(&env->stadium, a,
     //     env->stadium.ball_pos_x, env->stadium.ball_pos_y);
     // float gx = env->side == SIDE_LEFT ? GOAL_RIGHT_X : GOAL_LEFT_X;
@@ -91,34 +97,37 @@ static void pack_auxiliary_obs(Stadium *stadium, int player_index, float *obs, i
     // obs[(*idx)++] = cosf(ball_ang);
     // obs[(*idx)++] = sinf(goal_ang);
     // obs[(*idx)++] = cosf(goal_ang);
-    obs[(*idx)++] = ballKickable(stadium, player_index) ? 1.0f : 0.0f;
+    obs[(*idx)++] = ballKickable(stadiums, stadium_index, player_index) ? 1.0f : 0.0f;
 }
 
 // fill the obs array for one agent
-PUF_FN void pack_observations_common(Stadium *stadium, int player_index, float *obs, int *idx) {
+RCSS_FN void pack_observations_common(Stadiums *stadiums, int stadium_index, int player_index, float *obs, int *idx) {
     // obs[(*idx)++] = (float)player_index / NUM_PLAYERS;
-    pack_auxiliary_obs(stadium, player_index, obs, idx);
-    pack_playmode_obs(stadium, player_index, obs, idx);
-    pack_self_stamina_obs(stadium, player_index, obs, idx);
-    pack_relative_ball_obs(stadium, player_index, obs, idx);
-    pack_player_obs(stadium, player_index, obs, idx);
-    if (stadium->players.side[player_index] == LEFT) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
+    pack_auxiliary_obs(stadiums, stadium_index, player_index, obs, idx);
+    pack_playmode_obs(stadiums, stadium_index, player_index, obs, idx);
+    pack_self_stamina_obs(stadiums, stadium_index, player_index, obs, idx);
+    pack_relative_ball_obs(stadiums, stadium_index, player_index, obs, idx);
+    pack_player_obs(stadiums, stadium_index, player_index, obs, idx);
+    if (stadiums->players.side[p] == LEFT) {
         for (int i = 0; i < NUM_PLAYERS; i++) {
             if (i == player_index) continue;
-            pack_relative_player_obs(stadium, player_index, i, obs, idx);
+            pack_relative_player_obs(stadiums, stadium_index, player_index, i, obs, idx);
         }
     }
     else {
         for (int i = 0; i < NUM_PLAYERS; i++) {
             if (i == player_index) continue;
-            if (stadium->players.side[i] != RIGHT) continue;
-            pack_relative_player_obs(stadium, player_index, i, obs, idx);
+            int pi = STADIUM_PLAYER_INDEX(stadium_index, i);
+            if (stadiums->players.side[pi] != RIGHT) continue;
+            pack_relative_player_obs(stadiums, stadium_index, player_index, i, obs, idx);
         }
 
         for (int i = 0; i < NUM_PLAYERS; i++) {
             if (i == player_index) continue;
-            if (stadium->players.side[i] == RIGHT) continue;
-            pack_relative_player_obs(stadium, player_index, i, obs, idx);
+            int pi = STADIUM_PLAYER_INDEX(stadium_index, i);
+            if (stadiums->players.side[pi] == RIGHT) continue;
+            pack_relative_player_obs(stadiums, stadium_index, player_index, i, obs, idx);
         }
     }
 }

@@ -1,31 +1,31 @@
 #ifndef FIELD_SETUP_H
 #define FIELD_SETUP_H
 
-#include "rcss_engine/rcss_utils.h"
+#include "tools/rcss_utils.c"
 #include "bots/bots.h"
 
-static void curriculum_place_ball_opponent_side(Stadium *stadium, float difficulty, Side side, 
+static void curriculum_place_ball_opponent_side(Stadiums *stadiums, int stadium_index, float difficulty, Side side, 
     float start_xmin, float xmax, float start_ymax) {
     const float final_xmin = -PITCH_LENGTH * 0.5f + 1.0f;
     float x0 = side * (start_xmin + difficulty * (final_xmin - start_xmin));
     float x1 = side * xmax;
     const float final_ymax = PITCH_WIDTH * 0.5f - 1.0f;
     float y_half = start_ymax + difficulty * (final_ymax - start_ymax);
-    float ball_x = drand(&stadium->seed, x0, x1);
-    float ball_y = drand(&stadium->seed, -y_half, y_half);
-    stadium_moveBall(stadium, ball_x, ball_y, 0.0f, 0.0f);
+    float ball_x = drand(&stadiums->seed[stadium_index], x0, x1);
+    float ball_y = drand(&stadiums->seed[stadium_index], -y_half, y_half);
+    stadium_moveBall(stadiums, stadium_index, ball_x, ball_y, 0.0f, 0.0f);
 }
 
-static void curriculum_sample_on_ball_radius(Stadium *stadium, float r, float *p_x, float *p_y) {
-    float ball_x = stadium->ball_pos_x;
-    float ball_y = stadium->ball_pos_y;
+static void curriculum_sample_on_ball_radius(Stadiums *stadiums, int stadium_index, float r, float *p_x, float *p_y) {
+    float ball_x = stadiums->ball_pos_x[stadium_index];
+    float ball_y = stadiums->ball_pos_y[stadium_index];
     const float xmin = -PITCH_LENGTH * 0.5f + 1.0f;
     const float xmax =  PITCH_LENGTH * 0.5f - 1.0f;
     const float ymax =  PITCH_WIDTH * 0.5f - 1.0f;
     *p_x = ball_x;
     *p_y = ball_y;
     for (int attempt = 0; attempt < 24; attempt++) {
-        float ang = drand(&stadium->seed, -MY_PIf, MY_PIf);
+        float ang = drand(&stadiums->seed[stadium_index], -MY_PIf, MY_PIf);
         *p_x = ball_x + r * cosf(ang);
         *p_y = ball_y + r * sinf(ang);
         if (*p_x >= xmin && *p_x <= xmax && fabsf(*p_y) <= ymax)
@@ -37,27 +37,28 @@ static void curriculum_sample_on_ball_radius(Stadium *stadium, float r, float *p
     }
 }
 
-static void curriculum_place_player_relative_to_ball(Stadium *stadium, int player_index, float difficulty) {
+static void curriculum_place_player_relative_to_ball(Stadiums *stadiums, int stadium_index, int player_index, float difficulty) {
     float r = 0.3f + difficulty * (40.0f - 3.0f);
     float p_x, p_y;
-    curriculum_sample_on_ball_radius(stadium, r, &p_x, &p_y);
-    float body_ang = atan2f(stadium->ball_pos_y - p_y, stadium->ball_pos_x - p_x) * (180.0f / MY_PIf);
-    body_ang = normalize_angle_deg(body_ang + drand(&stadium->seed, -25.0f, 25.0f));
-    stadium_movePlayer(stadium, player_index, p_x, p_y, body_ang, 0.0f, 0.0f);
+    curriculum_sample_on_ball_radius(stadiums, stadium_index, r, &p_x, &p_y);
+    float body_ang = atan2f(stadiums->ball_pos_y[stadium_index] - p_y, stadiums->ball_pos_x[stadium_index] - p_x) * (180.0f / MY_PIf);
+    body_ang = normalize_angle_deg(body_ang + drand(&stadiums->seed[stadium_index], -25.0f, 25.0f));
+    stadium_movePlayer(stadiums, stadium_index, player_index, p_x, p_y, body_ang, 0.0f, 0.0f);
 }
 
-static void curriculum_place_bot_for_defence(Stadium *stadium, int bot_player_index, float difficulty) {
-    Side offense_side = (Side)(-stadium->players.side[bot_player_index]);
+static void curriculum_place_bot_for_defence(Stadiums *stadiums, int stadium_index, int bot_player_index, float difficulty) {
+    int pb = STADIUM_PLAYER_INDEX(stadium_index, bot_player_index);
+    Side offense_side = (Side)(-stadiums->players.side[pb]);
     const float xmin = offense_side * (-PITCH_LENGTH * 0.5f + 2.0f);
     const float xmax = offense_side * ((PITCH_LENGTH * 0.5f - 2.0f) * difficulty);
     const float ymax = PITCH_WIDTH * 0.5f - 1.0f;
-    float p_x = drand(&stadium->seed, xmin, xmax);
-    float p_y = drand(&stadium->seed, -ymax, ymax);
-    float ang = drand(&stadium->seed, -180.0f, 180.0f);
-    stadium_movePlayer(stadium, bot_player_index, p_x, p_y, ang, 0.0f, 0.0f);
+    float p_x = drand(&stadiums->seed[stadium_index], xmin, xmax);
+    float p_y = drand(&stadiums->seed[stadium_index], -ymax, ymax);
+    float ang = drand(&stadiums->seed[stadium_index], -180.0f, 180.0f);
+    stadium_movePlayer(stadiums, stadium_index, bot_player_index, p_x, p_y, ang, 0.0f, 0.0f);
 }
 
-static void curriculum_place_player_random_beyond(Stadium *stadium, int player_index, float min_dist) {
+static void curriculum_place_player_random_beyond(Stadiums *stadiums, int stadium_index, int player_index, float min_dist) {
     const float xmin = -PITCH_LENGTH * 0.5f + 1.0f;
     const float xmax =  PITCH_LENGTH * 0.5f - 1.0f;
     const float ymax =  PITCH_WIDTH * 0.5f - 1.0f;
@@ -65,22 +66,22 @@ static void curriculum_place_player_random_beyond(Stadium *stadium, int player_i
     float p_x = 0.0f, p_y = 0.0f;
     int found = 0;
     for (int attempt = 0; attempt < 32; attempt++) {
-        p_x = drand(&stadium->seed, xmin, xmax);
-        p_y = drand(&stadium->seed, -ymax, ymax);
-        if (distance2(p_x, p_y, stadium->ball_pos_x, stadium->ball_pos_y) >= min2) {
+        p_x = drand(&stadiums->seed[stadium_index], xmin, xmax);
+        p_y = drand(&stadiums->seed[stadium_index], -ymax, ymax);
+        if (distance2(p_x, p_y, stadiums->ball_pos_x[stadium_index], stadiums->ball_pos_y[stadium_index]) >= min2) {
             found = 1;
             break;
         }
     }
     if (!found)
-        curriculum_sample_on_ball_radius(stadium, min_dist, &p_x, &p_y);
-    float ang = drand(&stadium->seed, -180.0f, 180.0f);
-    stadium_movePlayer(stadium, player_index, p_x, p_y, ang, 0, 0);
+        curriculum_sample_on_ball_radius(stadiums, stadium_index, min_dist, &p_x, &p_y);
+    float ang = drand(&stadiums->seed[stadium_index], -180.0f, 180.0f);
+    stadium_movePlayer(stadiums, stadium_index, player_index, p_x, p_y, ang, 0, 0);
 }
 
-static int curriculum_pick_bot(Stadium *stadium, int num_players, int agent_lo, int agent_hi) {
+static int curriculum_pick_bot(Stadiums *stadiums, int stadium_index, int num_players, int agent_lo, int agent_hi) {
     int n_bots = num_players - (agent_hi - agent_lo);
-    int k = (int)(puf_rand(&stadium->seed) % (unsigned)n_bots);
+    int k = (int)(fast_rand_u64(&stadiums->seed[stadium_index]) % (unsigned)n_bots);
     for (int i = 0; i < num_players; i++) {
         if (i >= agent_lo && i < agent_hi)
             continue;
@@ -92,76 +93,80 @@ static int curriculum_pick_bot(Stadium *stadium, int num_players, int agent_lo, 
 }
 
 // one random agent and one random bot on complementary radii; others random, not closer
-static void curriculum_setup_field2(Stadium *stadium, float difficulty, int num_players,
+static void curriculum_setup_field2(Stadiums *stadiums, int stadium_index, float difficulty, int num_players,
     int num_agents, int agent_to_player_index_offset) {
-    place_ball_in_random_pos(stadium);
+    place_ball_in_random_pos(stadiums, stadium_index);
 
     int agent_lo = agent_to_player_index_offset;
     int agent_hi = agent_lo + num_agents;
 
     int designated_agent = -1;
     if (num_agents > 0)
-        designated_agent = agent_lo + (int)(puf_rand(&stadium->seed) % (unsigned)num_agents);
+        designated_agent = agent_lo + (int)(fast_rand_u64(&stadiums->seed[stadium_index]) % (unsigned)num_agents);
 
     int designated_bot = -1;
     if (num_players > num_agents)
-        designated_bot = curriculum_pick_bot(stadium, num_players, agent_lo, agent_hi);
+        designated_bot = curriculum_pick_bot(stadiums, stadium_index, num_players, agent_lo, agent_hi);
 
     float agent_min = 0.0f;
     float bot_min = 0.0f;
     if (designated_agent >= 0) {
-        curriculum_place_player_relative_to_ball(stadium, designated_agent, difficulty);
-        agent_min = distance(stadium->players.pos_x[designated_agent],
-            stadium->players.pos_y[designated_agent], stadium->ball_pos_x, stadium->ball_pos_y);
+        curriculum_place_player_relative_to_ball(stadiums, stadium_index, designated_agent, difficulty);
+        int pa = STADIUM_PLAYER_INDEX(stadium_index, designated_agent);
+        agent_min = distance(stadiums->players.pos_x[pa],
+            stadiums->players.pos_y[pa], stadiums->ball_pos_x[stadium_index], stadiums->ball_pos_y[stadium_index]);
     }
     if (designated_bot >= 0) {
-        curriculum_place_player_relative_to_ball(stadium, designated_bot, 1.0f - difficulty);
-        bot_min = distance(stadium->players.pos_x[designated_bot],
-            stadium->players.pos_y[designated_bot], stadium->ball_pos_x, stadium->ball_pos_y);
+        curriculum_place_player_relative_to_ball(stadiums, stadium_index, designated_bot, 1.0f - difficulty);
+        int pb = STADIUM_PLAYER_INDEX(stadium_index, designated_bot);
+        bot_min = distance(stadiums->players.pos_x[pb],
+            stadiums->players.pos_y[pb], stadiums->ball_pos_x[stadium_index], stadiums->ball_pos_y[stadium_index]);
     }
 
     for (int i = 0; i < num_players; i++) {
         if (i == designated_agent || i == designated_bot)
             continue;
         float min_d = (i >= agent_lo && i < agent_hi) ? agent_min : bot_min;
-        curriculum_place_player_random_beyond(stadium, i, min_d);
+        curriculum_place_player_random_beyond(stadiums, stadium_index, i, min_d);
     }
 
-    changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+    changePlayMode(stadiums, stadium_index, PM_PlayOn, NEUTRAL);
 }
 
-static void setup_field_attack(Stadium *stadium, float difficulty,
+static void setup_field_attack(Stadiums *stadiums, int stadium_index, float difficulty,
     Side primary_side, int num_players, int num_agents,
     int agent_to_player_index_offset, int max_start_time) {
     float easy_xmin = 44.0f;
     float xmax = PITCH_LENGTH * 0.5f - 2.0f;
     float easy_ymax = 5.0f;
-    curriculum_place_ball_opponent_side(stadium, difficulty, primary_side,
+    curriculum_place_ball_opponent_side(stadiums, stadium_index, difficulty, primary_side,
         easy_xmin, xmax, easy_ymax);
 
     for (int i = 0; i < num_players; i++) {
-        curriculum_place_bot_for_defence(stadium, i, difficulty);
-        if (!stadium->players.goalie[i]) {
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+        curriculum_place_bot_for_defence(stadiums, stadium_index, i, difficulty);
+        if (!stadiums->players.goalie[p]) {
             continue;
         }
-        if (brand(&stadium->seed, difficulty)) {
-            place_player_in_their_goal_area(stadium, i);
-        } else if (brand(&stadium->seed, difficulty + 0.1f)) {
-            place_player_in_their_penalty_area(stadium, i);
+        if (brand(&stadiums->seed[stadium_index], difficulty)) {
+            place_player_in_their_goal_area(stadiums, stadium_index, i);
+        } else if (brand(&stadiums->seed[stadium_index], difficulty + 0.1f)) {
+            place_player_in_their_penalty_area(stadiums, stadium_index, i);
         }
     }
 
     for (int a = 0; a < num_agents; a++) {
         int player = a + agent_to_player_index_offset;
-        if (stadium->players.goalie[player]) {
-            place_player_in_their_goal_area(stadium, player);
+        int p = STADIUM_PLAYER_INDEX(stadium_index, player);
+        if (stadiums->players.goalie[p]) {
+            place_player_in_their_goal_area(stadiums, stadium_index, player);
         } else {
             curriculum_place_player_relative_to_ball(
-                stadium, player, difficulty);
+                stadiums, stadium_index, player, difficulty);
         }
     }
-    stadium->time = drand(&stadium->seed, 0, max_start_time);
-    changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+    stadiums->time[stadium_index] = drand(&stadiums->seed[stadium_index], 0, max_start_time);
+    changePlayMode(stadiums, stadium_index, PM_PlayOn, NEUTRAL);
 }
 
 static float distance_to_segment(float px, float py,
@@ -301,7 +306,7 @@ static int defence_shot_cycles(float ball_x, float ball_y, float goal_x,
     return cycles;
 }
 
-static void place_goalie_on_shot(Stadium *stadium, int goalie,
+static void place_goalie_on_shot(Stadiums *stadiums, int stadium_index, int goalie,
     float ball_x, float ball_y, float goal_x, float mouth, float inner) {
     float along = fabsf(goal_x - ball_x);
     float touch = PLAYER_SIZE + BALL_SIZE + KICKABLE_MARGIN;
@@ -312,22 +317,22 @@ static void place_goalie_on_shot(Stadium *stadium, int goalie,
         u_max = 1.0f - 1.0f / along;
     }
     if (u_min >= u_max) {
-        place_player_in_their_goal_area(stadium, goalie);
+        place_player_in_their_goal_area(stadiums, stadium_index, goalie);
         return;
     }
     float span = u_max * u_max - u_min * u_min;
-    float u = sqrtf(u_min * u_min + drand(&stadium->seed, 0.0f, 1.0f) * span);
+    float u = sqrtf(u_min * u_min + drand(&stadiums->seed[stadium_index], 0.0f, 1.0f) * span);
     float v_cut = 0.0f;
     if (mouth > 1.0e-3f) {
         v_cut = inner / (2.0f * mouth);
     }
     float v = 0.0f;
     if (v_cut <= 0.0f || v_cut >= 0.5f) {
-        v = drand(&stadium->seed, -0.5f, 0.5f);
+        v = drand(&stadiums->seed[stadium_index], -0.5f, 0.5f);
     } else {
         float side = 0.5f - v_cut;
-        v = v_cut + drand(&stadium->seed, 0.0f, side);
-        if (brand(&stadium->seed, 0.5f)) {
+        v = v_cut + drand(&stadiums->seed[stadium_index], 0.0f, side);
+        if (brand(&stadiums->seed[stadium_index], 0.5f)) {
             v = -v;
         }
     }
@@ -336,11 +341,11 @@ static void place_goalie_on_shot(Stadium *stadium, int goalie,
     float pitch_y = PITCH_WIDTH * 0.5f - 1.0f;
     y = clamp(y, -pitch_y, pitch_y);
     float ang = atan2f(ball_y - y, ball_x - x) * (180.0f / MY_PIf);
-    stadium_movePlayer(stadium, goalie, x, y,
+    stadium_movePlayer(stadiums, stadium_index, goalie, x, y,
         normalize_angle_deg(ang), 0.0f, 0.0f);
 }
 
-static void setup_field_defence(Stadium *stadium, float difficulty,
+static void setup_field_defence(Stadiums *stadiums, int stadium_index, float difficulty,
     Side primary_side, int num_players, int num_agents,
     int agent_to_player_index_offset, int max_start_time) {
     float own_goal_x = -PITCH_LENGTH * 0.5f;
@@ -358,23 +363,24 @@ static void setup_field_defence(Stadium *stadium, float difficulty,
     float near_x = own_goal_x + into_pitch * near_depth;
     float far_x = own_goal_x + into_pitch * far_depth;
     float y_half = 5.0f + difficulty * ((PITCH_WIDTH * 0.5f - 1.0f) - 5.0f);
-    float ball_x = drand(&stadium->seed, near_x, far_x);
-    float ball_y = drand(&stadium->seed, -y_half, y_half);
-    stadium_moveBall(stadium, ball_x, ball_y, 0.0f, 0.0f);
+    float ball_x = drand(&stadiums->seed[stadium_index], near_x, far_x);
+    float ball_y = drand(&stadiums->seed[stadium_index], -y_half, y_half);
+    stadium_moveBall(stadiums, stadium_index, ball_x, ball_y, 0.0f, 0.0f);
 
     int agent_lo = agent_to_player_index_offset;
     int agent_hi = agent_lo + num_agents;
     int opponents[NUM_PLAYERS];
     int n_opponents = 0;
     for (int i = 0; i < num_players; i++) {
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
         int is_agent = i >= agent_lo && i < agent_hi;
-        if (!is_agent && !stadium->players.goalie[i]) {
+        if (!is_agent && !stadiums->players.goalie[p]) {
             opponents[n_opponents] = i;
             n_opponents += 1;
         }
     }
     assert(n_opponents > 0);
-    int shooter = opponents[puf_rand(&stadium->seed) % (unsigned)n_opponents];
+    int shooter = opponents[fast_rand_u64(&stadiums->seed[stadium_index]) % (unsigned)n_opponents];
 
     float dx = own_goal_x - ball_x;
     float dy = -ball_y;
@@ -388,10 +394,10 @@ static void setup_field_defence(Stadium *stadium, float difficulty,
     }
     float shooter_ang = atan2f(-shooter_y, own_goal_x - shooter_x)
         * (180.0f / MY_PIf);
-    stadium_movePlayer(stadium, shooter, shooter_x, shooter_y,
+    stadium_movePlayer(stadiums, stadium_index, shooter, shooter_x, shooter_y,
         normalize_angle_deg(shooter_ang), 0.0f, 0.0f);
-    ball_x = stadium->ball_pos_x;
-    ball_y = stadium->ball_pos_y;
+    ball_x = stadiums->ball_pos_x[stadium_index];
+    ball_y = stadiums->ball_pos_y[stadium_index];
 
     int cycles = defence_shot_cycles(ball_x, ball_y, own_goal_x, difficulty);
     float touch = PLAYER_SIZE + BALL_SIZE + KICKABLE_MARGIN;
@@ -404,21 +410,22 @@ static void setup_field_defence(Stadium *stadium, float difficulty,
         if (i == shooter) {
             continue;
         }
-        if (stadium->players.goalie[i]) {
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+        if (stadiums->players.goalie[p]) {
             int ours = i >= agent_lo && i < agent_hi;
             float mouth = KICKABLE_MARGIN
                 + difficulty * (GOAL_WIDTH - KICKABLE_MARGIN);
             float speed_frac = 0.1f + difficulty * 0.8f;
             float reach = 2.0f * (float)cycles * PLAYER_SPEED_MAX * speed_frac;
             float cone_chance = 0.9f * (1.0f - difficulty);
-            if (ours && brand(&stadium->seed, cone_chance)) {
-                place_goalie_on_shot(stadium, i, ball_x, ball_y,
+            if (ours && brand(&stadiums->seed[stadium_index], cone_chance)) {
+                place_goalie_on_shot(stadiums, stadium_index, i, ball_x, ball_y,
                     own_goal_x, mouth, 0.0f);
             } else if (ours) {
-                place_goalie_on_shot(stadium, i, ball_x, ball_y,
+                place_goalie_on_shot(stadiums, stadium_index, i, ball_x, ball_y,
                     own_goal_x, reach, mouth);
             } else {
-                place_player_in_their_penalty_area(stadium, i);
+                place_player_in_their_penalty_area(stadiums, stadium_index, i);
             }
             continue;
         }
@@ -426,8 +433,8 @@ static void setup_field_defence(Stadium *stadium, float difficulty,
         float best_y = 0.0f;
         float best_clear = -1.0f;
         for (int attempt = 0; attempt < 64; attempt++) {
-            float x = drand(&stadium->seed, -pitch_x, pitch_x);
-            float y = drand(&stadium->seed, -pitch_y, pitch_y);
+            float x = drand(&stadiums->seed[stadium_index], -pitch_x, pitch_x);
+            float y = drand(&stadiums->seed[stadium_index], -pitch_y, pitch_y);
             float clear = distance(x, y, ball_x, ball_y);
             float edge = distance_to_segment(x, y, ball_x, ball_y,
                 own_goal_x, post_y);
@@ -448,23 +455,24 @@ static void setup_field_defence(Stadium *stadium, float difficulty,
                 break;
             }
         }
-        float ang = drand(&stadium->seed, -180.0f, 180.0f);
-        stadium_movePlayer(stadium, i, best_x, best_y, ang, 0.0f, 0.0f);
+        float ang = drand(&stadiums->seed[stadium_index], -180.0f, 180.0f);
+        stadium_movePlayer(stadiums, stadium_index, i, best_x, best_y, ang, 0.0f, 0.0f);
     }
-    stadium->time = drand(&stadium->seed, 0, max_start_time);
-    changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+    stadiums->time[stadium_index] = drand(&stadiums->seed[stadium_index], 0, max_start_time);
+    changePlayMode(stadiums, stadium_index, PM_PlayOn, NEUTRAL);
 }
 
-static void setup_field_full_match(Stadium *stadium, int num_players) {
-    stadium_moveBall(stadium, 0.0f, 0.0f, 0.0f, 0.0f);
+static void setup_field_full_match(Stadiums *stadiums, int stadium_index, int num_players) {
+    stadium_moveBall(stadiums, stadium_index, 0.0f, 0.0f, 0.0f, 0.0f);
     for (int i = 0; i < num_players; i++) {
-        if (stadium->players.goalie[i]) {
-            place_player_in_their_goal_area(stadium, i);
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+        if (stadiums->players.goalie[p]) {
+            place_player_in_their_goal_area(stadiums, stadium_index, i);
         } else {
-            place_player_in_their_field(stadium, i);
+            place_player_in_their_field(stadiums, stadium_index, i);
         }
     }
-    changePlayMode(stadium, PM_PlayOn, NEUTRAL);
+    changePlayMode(stadiums, stadium_index, PM_PlayOn, NEUTRAL);
 }
 
 #endif // FIELD_SETUP_H

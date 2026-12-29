@@ -3,12 +3,12 @@
 
 typedef float obs_t;
 
-#include "basics/math_utils.h"
+#include "basics/math_utils.c"
 #include "pufferenv.h"
 #include "rl_types.h"
-#include "rcss_engine/gameplay.h"
-#include "rcss_engine/stadium.h"
-#include "rcss_engine/rcss_utils.h"
+#include "core/gameplay.c"
+#include "core/stadium.c"
+#include "tools/rcss_utils.c"
 #include "task.h"
 
 #define CURRICULUM_PRIMARY_PROBABILITY_AT_0 0.02f
@@ -29,7 +29,7 @@ static void curriculum_set_task_probabilities(Curriculum *curriculum) {
     }
 }
 
-static int sample_task(Curriculum *curriculum, unsigned int *seed) {
+static int sample_task(Curriculum *curriculum, u64 *seed) {
     float u = drand(seed, 0.0f, 1.0f);
     float cumulative = 0.0f;
     for (int i = 0; i < NUM_TASKS; i++) {

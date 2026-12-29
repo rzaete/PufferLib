@@ -9,9 +9,9 @@
 #define ACT_SIZES {5, 21, 37}
 #endif
 
-#include "basics/puf_fn.h"
-#include "rcss_engine/gameplay.h"
-#include "rcss_engine/stadium.h"
+#include "basics/rcss_fn.c"
+#include "core/gameplay.c"
+#include "core/stadium.c"
 
 // Head 0 of ACT_SIZES. Later heads are that action's parameters.
 enum {
@@ -22,7 +22,9 @@ enum {
     ATN_GOALIE_CATCH = 4,
 };
 
-PUF_FN void apply_actions_for_player(Stadium *stadium, Rcss2dActions *rcss_actions, int player_index, const float *player_actions) {
+RCSS_FN void apply_actions_for_player(Stadiums *stadiums, int stadium_index, Rcss2dActions *rcss_actions, int player_index, const float *player_actions) {
+    (void)stadiums;
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
     float new_actions[NUM_ATNS] = {0};
     const int act_sizes[] = ACT_SIZES;
 
@@ -51,42 +53,42 @@ PUF_FN void apply_actions_for_player(Stadium *stadium, Rcss2dActions *rcss_actio
     // new_actions[3] = -180.0f + (b3 / (float)(bins3 - 1)) * 360.0f;
 
     if (action_type == ATN_DASH) {
-        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_DASH;
-        rcss_actions->body_action_param1[player_index] = new_actions[1];
-        rcss_actions->body_action_param2[player_index] = new_actions[2];
+        rcss_actions->body_action_type[p] = RCSS2D_BODY_ACTION_DASH;
+        rcss_actions->body_action_param1[p] = new_actions[1];
+        rcss_actions->body_action_param2[p] = new_actions[2];
     } else if (action_type == ATN_TURN) {
-        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TURN;
-        rcss_actions->body_action_param2[player_index] = new_actions[2];
+        rcss_actions->body_action_type[p] = RCSS2D_BODY_ACTION_TURN;
+        rcss_actions->body_action_param2[p] = new_actions[2];
     } else if (action_type == ATN_KICK) {
-        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_KICK;
-        rcss_actions->body_action_param1[player_index] = new_actions[1];
-        rcss_actions->body_action_param2[player_index] = new_actions[2];
+        rcss_actions->body_action_type[p] = RCSS2D_BODY_ACTION_KICK;
+        rcss_actions->body_action_param1[p] = new_actions[1];
+        rcss_actions->body_action_param2[p] = new_actions[2];
     } else if (action_type == ATN_TACKLE) {
-        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_TACKLE;
+        rcss_actions->body_action_type[p] = RCSS2D_BODY_ACTION_TACKLE;
         // player_actions1 > half of the range => foul = true, otherwise foul = false
-        rcss_actions->body_action_param1[player_index] = player_actions[1] > (act_sizes[1] - 1) / 2.0f;
-        rcss_actions->body_action_param2[player_index] = new_actions[2];
+        rcss_actions->body_action_param1[p] = player_actions[1] > (act_sizes[1] - 1) / 2.0f;
+        rcss_actions->body_action_param2[p] = new_actions[2];
     } else if (action_type == ATN_GOALIE_CATCH) {
-        rcss_actions->body_action_type[player_index] = RCSS2D_BODY_ACTION_GOALIE_CATCH;
-        rcss_actions->body_action_param2[player_index] = new_actions[2];
+        rcss_actions->body_action_type[p] = RCSS2D_BODY_ACTION_GOALIE_CATCH;
+        rcss_actions->body_action_param2[p] = new_actions[2];
     }
 
     // if (new_actions[3] != 0) {
-    //     turn_neck(stadium, player_index, new_actions[3]);
+    //     turn_neck(stadiums, stadium_index, player_index, new_actions[3]);
     // }
 }
 
-PUF_FN void apply_actions(Stadium *stadium, Rcss2dActions *rcss_actions, float *actions, int num_players) {
+RCSS_FN void apply_actions(Stadiums *stadiums, int stadium_index, Rcss2dActions *rcss_actions, float *actions, int num_players) {
     for (int player_index = 0; player_index < num_players; player_index++) {
         const float *player_actions = &actions[player_index * NUM_ATNS];
-        apply_actions_for_player(stadium, rcss_actions, player_index, player_actions);
+        apply_actions_for_player(stadiums, stadium_index, rcss_actions, player_index, player_actions);
     }
 }
 
 // Concatenated multidiscrete mask. Power and direction bins stay open: they are
 // shared by every command, and every bin already lies inside that command's clamp.
 // A null mask is left alone so reset can run before the trainer wires it.
-PUF_FN void compute_action_mask(Stadium *stadium, int player_index, unsigned char *mask) {
+RCSS_FN void compute_action_mask(Stadiums *stadiums, int stadium_index, int player_index, unsigned char *mask) {
     if (mask == NULL)
         return;
 
@@ -97,18 +99,19 @@ PUF_FN void compute_action_mask(Stadium *stadium, int player_index, unsigned cha
     for (int i = 0; i < mask_len; i++)
         mask[i] = 1;
 
+    int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
     int n_types = act_sizes[0];
-    bool frozen = stadium->players.command_done[player_index];
+    bool frozen = stadiums->players.command_done[p];
 
-    bool kick_ok = !frozen && !kick_playmode_faults(stadium->playmode);
+    bool kick_ok = !frozen && !kick_playmode_faults(stadiums->playmode[stadium_index]);
     if (n_types > ATN_KICK && !kick_ok)
         mask[ATN_KICK] = 0;
 
-    bool tackle_ok = !frozen && !is_tackle_out_of_range(stadium, player_index);
+    bool tackle_ok = !frozen && !is_tackle_out_of_range(stadiums, stadium_index, player_index);
     if (n_types > ATN_TACKLE && !tackle_ok)
         mask[ATN_TACKLE] = 0;
 
-    bool catch_ok = !frozen && !catch_command_faults(stadium, player_index);
+    bool catch_ok = !frozen && !catch_command_faults(stadiums, stadium_index, player_index);
     if (n_types > ATN_GOALIE_CATCH && !catch_ok)
         mask[ATN_GOALIE_CATCH] = 0;
 }

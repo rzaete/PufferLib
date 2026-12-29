@@ -13,20 +13,20 @@ typedef float obs_t;
 #include "render/puffer_render.h"
 #include "action_utils.h"
 
-void add_common_agents_logs(const Stadium *stadium, const CommonEpisodeStats *episode_stats, 
+void add_common_agents_logs(const Stadiums *stadiums, int stadium_index, const CommonEpisodeStats *episode_stats, 
     const CommonEpisodeSettings *episode_settings, CommonLog *common_log) {
     common_log->episode_return += episode_stats->agents_return[0];
     common_log->episode_length += (float)episode_stats->agents_tick[0];
-    common_log->win_left += (float)(stadium->team_left_points - stadium->team_right_points > 0);
-    common_log->win_right += (float)(stadium->team_left_points - stadium->team_right_points < 0);
-    common_log->draw += (float)(stadium->team_left_points - stadium->team_right_points == 0);
-    common_log->left_goal += (float)stadium->team_left_points;
-    common_log->right_goal += (float)stadium->team_right_points;
+    common_log->win_left += (float)(stadiums->team_left_points[stadium_index] - stadiums->team_right_points[stadium_index] > 0);
+    common_log->win_right += (float)(stadiums->team_left_points[stadium_index] - stadiums->team_right_points[stadium_index] < 0);
+    common_log->draw += (float)(stadiums->team_left_points[stadium_index] - stadiums->team_right_points[stadium_index] == 0);
+    common_log->left_goal += (float)stadiums->team_left_points[stadium_index];
+    common_log->right_goal += (float)stadiums->team_right_points[stadium_index];
     common_log->fault_left += (float)episode_stats->episode_fault_left;
     common_log->fault_right += (float)episode_stats->episode_fault_right;
     common_log->timeout += (float)episode_stats->episode_timeout;
-    common_log->perf += get_episode_perf(stadium, (Side)episode_settings->primary_side);
-    common_log->score += get_episode_score(stadium, (Side)episode_settings->primary_side);
+    common_log->perf += get_episode_perf(stadiums, stadium_index, (Side)episode_settings->primary_side);
+    common_log->score += get_episode_score(stadiums, stadium_index, (Side)episode_settings->primary_side);
 }
 
 void increment_ticks(CommonEpisodeStats *episode_stats, int num_agents) {
@@ -37,9 +37,9 @@ void increment_ticks(CommonEpisodeStats *episode_stats, int num_agents) {
     episode_stats->tick += 1;
 }
 
-void apply_actions_for_agents(Stadium *stadium, Rcss2dActions *rcss_actions, Agent *agents, int num_agents, int agent_to_player_index_offset) {
+void apply_actions_for_agents(Stadiums *stadiums, int stadium_index, Rcss2dActions *rcss_actions, Agent *agents, int num_agents, int agent_to_player_index_offset) {
     for (int a = 0; a < num_agents; a++)
-        apply_actions_for_player(stadium, rcss_actions, a + agent_to_player_index_offset, agents[a].actions);
+        apply_actions_for_player(stadiums, stadium_index, rcss_actions, a + agent_to_player_index_offset, agents[a].actions);
 }
 
 void init_episode_settings(Dict* kwargs, CommonEpisodeSettings *episode_settings) {
@@ -62,7 +62,7 @@ void submit_common_log(CommonLog* common_log, Dict* out) {
     dict_set(out, "timeout", common_log->timeout);
 }
 
-void common_render(Stadium *stadium, Agent *agents, int num_agents, int agent_to_player_index_offset,
+void common_render(Stadiums *stadiums, int stadium_index, Agent *agents, int num_agents, int agent_to_player_index_offset,
     int obs_size, int num_atns, const CommonEpisodeStats *episode_stats, const CommonEpisodeSettings *episode_settings, 
     const CommonLog *common_log, const CurriculumLog *curriculum_log, 
     float log_n, const Curriculum *cr) {
@@ -76,9 +76,9 @@ void common_render(Stadium *stadium, Agent *agents, int num_agents, int agent_to
 
     InfoSection sections[INFO_MAX_SECTIONS] = {0};
     int n_sections = 0;
-    inspect_fill_agents_section(&sections[n_sections++], agents, num_agents, stadium,
+    inspect_fill_agents_section(&sections[n_sections++], agents, num_agents, stadiums, stadium_index,
         agent_to_player_index_offset, obs_size, num_atns);
-    inspect_fill_episode_stats_section(&sections[n_sections++], stadium, episode_stats,
+    inspect_fill_episode_stats_section(&sections[n_sections++], stadiums, stadium_index, episode_stats,
         num_agents, agent_to_player_index_offset);
     inspect_fill_episode_settings_section(&sections[n_sections++], episode_settings);
     inspect_fill_common_log_section(&sections[n_sections++], common_log, log_n);
@@ -102,7 +102,7 @@ void common_render(Stadium *stadium, Agent *agents, int num_agents, int agent_to
 
     BeginDrawing();
     ClearBackground(BLACK);
-    draw_rcss(stadium, field);
+    draw_rcss(stadiums, stadium_index, field);
     info_panel_draw(&inspect_panel, inspect, sections, n_sections);
     DrawLine((int)inspect.x, (int)inspect.y, (int)inspect.x, (int)inspect.y + (int)inspect.height,
              (Color){255, 255, 255, 40});

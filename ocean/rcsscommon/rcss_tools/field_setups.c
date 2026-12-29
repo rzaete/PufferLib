@@ -1,3 +1,4 @@
+#define NUM_STADIUMS 1
 #define NUM_AGENTS 3
 #define NUM_PLAYERS 6
 
@@ -5,7 +6,7 @@
 #include <string.h>
 
 #include "rl_utils/task.h"
-#include "render/rcss_render.h"
+#include "render/rcss_render.c"
 
 #define N_SETUPS 1000
 #define N_LEVELS 11
@@ -27,26 +28,28 @@ static int task_from_name(const char *name) {
     return -1;
 }
 
-static void capture(Sample *sample, const Stadium *stadium) {
-    sample->ball_x = stadium->ball_pos_x;
-    sample->ball_y = stadium->ball_pos_y;
+static void capture(Sample *sample, const Stadiums *stadiums, int stadium_index) {
+    sample->ball_x = stadiums->ball_pos_x[stadium_index];
+    sample->ball_y = stadiums->ball_pos_y[stadium_index];
     for (int i = 0; i < NUM_PLAYERS; i++) {
-        sample->x[i] = stadium->players.pos_x[i];
-        sample->y[i] = stadium->players.pos_y[i];
-        sample->ang[i] = stadium->players.angle_body_committed[i];
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+        sample->x[i] = stadiums->players.pos_x[p];
+        sample->y[i] = stadiums->players.pos_y[p];
+        sample->ang[i] = stadiums->players.angle_body_committed[p];
     }
 }
 
-static void apply_sample(Stadium *stadium, const Sample *sample) {
-    stadium->ball_pos_x = sample->ball_x;
-    stadium->ball_pos_y = sample->ball_y;
+static void apply_sample(Stadiums *stadiums, int stadium_index, const Sample *sample) {
+    stadiums->ball_pos_x[stadium_index] = sample->ball_x;
+    stadiums->ball_pos_y[stadium_index] = sample->ball_y;
     for (int i = 0; i < NUM_PLAYERS; i++) {
-        stadium->players.pos_x[i] = sample->x[i];
-        stadium->players.pos_y[i] = sample->y[i];
-        stadium->players.angle_body[i] = sample->ang[i];
-        stadium->players.angle_body_committed[i] = sample->ang[i];
-        stadium->players.state[i] = 0;
-        stadium->players.stamina[i] = STAMINA_MAX;
+        int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+        stadiums->players.pos_x[p] = sample->x[i];
+        stadiums->players.pos_y[p] = sample->y[i];
+        stadiums->players.angle_body[p] = sample->ang[i];
+        stadiums->players.angle_body_committed[p] = sample->ang[i];
+        stadiums->players.state[p] = 0;
+        stadiums->players.stamina[p] = STAMINA_MAX;
     }
 }
 
@@ -60,35 +63,37 @@ static int key_axis(int negative, int positive) {
     return 0;
 }
 
-static void object_name(const Stadium *stadium, int object, char *out, int n) {
+static void object_name(const Stadiums *stadiums, int stadium_index, int object, char *out, int n) {
     if (object == 0) {
         snprintf(out, n, "ball");
         return;
     }
     int i = object - 1;
+    int p = STADIUM_PLAYER_INDEX(stadium_index, i);
     const char *side = "right";
     const char *role = "";
-    if (stadium->players.side[i] == LEFT) {
+    if (stadiums->players.side[p] == LEFT) {
         side = "left";
     }
-    if (stadium->players.goalie[i]) {
+    if (stadiums->players.goalie[p]) {
         role = " goalie";
     }
-    snprintf(out, n, "%s %d%s", side, stadium->players.unum[i], role);
+    snprintf(out, n, "%s %d%s", side, stadiums->players.unum[p], role);
 }
 
-static Color object_color(const Stadium *stadium, int object) {
+static Color object_color(const Stadiums *stadiums, int stadium_index, int object) {
     if (object == 0) {
         return RCSS_BALL;
     }
     int i = object - 1;
-    if (stadium->players.side[i] == LEFT) {
-        if (stadium->players.goalie[i]) {
+    int p = STADIUM_PLAYER_INDEX(stadium_index, i);
+    if (stadiums->players.side[p] == LEFT) {
+        if (stadiums->players.goalie[p]) {
             return RCSS_LEFT_GOALIE;
         }
         return RCSS_LEFT;
     }
-    if (stadium->players.goalie[i]) {
+    if (stadiums->players.goalie[p]) {
         return RCSS_RIGHT_GOALIE;
     }
     return RCSS_RIGHT;
@@ -120,20 +125,20 @@ int main(int argc, char **argv) {
     }
 
     static Sample samples[N_LEVELS * N_SETUPS];
-    Stadium stadium;
-    memset(&stadium, 0, sizeof(stadium));
-    stadium_init(&stadium, 1, NUM_AGENTS, NUM_PLAYERS - NUM_AGENTS, true, true);
+    static Stadiums stadiums;
+    memset(&stadiums, 0, sizeof(stadiums));
+    stadium_init(&stadiums, 0, 1, NUM_AGENTS, NUM_PLAYERS - NUM_AGENTS, true, true);
     for (int level = 0; level < N_LEVELS; level++) {
         float difficulty = (float)level / (float)(N_LEVELS - 1);
         for (int i = 0; i < N_SETUPS; i++) {
             Task task = {0};
             task.id = task_id;
             task.difficulty = difficulty;
-            setup_field_for_task(&stadium, &task, LEFT, NUM_PLAYERS, NUM_AGENTS, 0);
-            capture(&samples[level * N_SETUPS + i], &stadium);
+            setup_field_for_task(&stadiums, 0, &task, LEFT, NUM_PLAYERS, NUM_AGENTS, 0);
+            capture(&samples[level * N_SETUPS + i], &stadiums, 0);
         }
     }
-    apply_sample(&stadium, &samples[0]);
+    apply_sample(&stadiums, 0, &samples[0]);
 
     InitWindow(1000, 680, "field setups");
     SetTargetFPS(60);
@@ -156,7 +161,7 @@ int main(int argc, char **argv) {
         }
         if (next != level) {
             level = next;
-            apply_sample(&stadium, &samples[level * N_SETUPS + index]);
+            apply_sample(&stadiums, 0, &samples[level * N_SETUPS + index]);
         }
         int dir = key_axis(KEY_LEFT, KEY_RIGHT);
         if (dir != 0 && overview) {
@@ -176,14 +181,14 @@ int main(int argc, char **argv) {
             if (index >= N_SETUPS) {
                 index = 0;
             }
-            apply_sample(&stadium, &samples[level * N_SETUPS + index]);
+            apply_sample(&stadiums, 0, &samples[level * N_SETUPS + index]);
         }
 
         float difficulty = (float)level / (float)(N_LEVELS - 1);
         char name[64];
         char label[160];
         if (overview) {
-            object_name(&stadium, object, name, sizeof(name));
+            object_name(&stadiums, 0, object, name, sizeof(name));
             snprintf(label, sizeof(label),
                 "%s  %.1f  %s    up/down: difficulty   "
                 "left/right: object   o: setups",
@@ -206,12 +211,12 @@ int main(int argc, char **argv) {
         rcss_draw_field(&view);
         if (overview) {
             draw_cloud(&view, &samples[level * N_SETUPS], object,
-                object_color(&stadium, object));
+                object_color(&stadiums, 0, object));
         } else {
             for (int i = 0; i < NUM_PLAYERS; i++) {
-                rcss_draw_player(&view, &stadium, i);
+                rcss_draw_player(&view, &stadiums, 0, i);
             }
-            rcss_draw_ball(&view, stadium.ball_pos_x, stadium.ball_pos_y);
+            rcss_draw_ball(&view, stadiums.ball_pos_x[0], stadiums.ball_pos_y[0]);
         }
         EndDrawing();
     }

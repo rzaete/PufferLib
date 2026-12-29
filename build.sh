@@ -219,8 +219,11 @@ elif [ "$ENV" = "rcssemptynet_old" ]; then
     )
 elif [ "$ENV" = "rcssemptynet" ] || [ "$ENV" = "rcssfull" ]; then
     SRC_DIR="ocean/$ENV"
+    EXTRA_CFLAGS+=(-D_GNU_SOURCE)
     INCLUDES+=(
         -I/home/babaeti2/PufferLib/ocean/rcsscommon
+        -I/home/babaeti2/rcss_flash/src
+        -I/mnt/d/projects/myutils
     )
 elif [ -d "ocean/$ENV" ]; then
     SRC_DIR="ocean/$ENV"

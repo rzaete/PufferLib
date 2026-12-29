@@ -586,7 +586,7 @@ void _gaussian_mean(float* input, float* output, int batch_size, int num_actions
 }
 
 void forward_puffernet(PufferNet* net, float* observations, float* actions,
-        const unsigned char* mask, const float* terminals) {
+        const unsigned char* mask, const float* terminals, int hard) {
     mingru_zero_term(net->mingru, terminals);
     linear(net->encoder, observations);
     mingru(net->mingru, net->encoder->output);
@@ -594,7 +594,7 @@ void forward_puffernet(PufferNet* net, float* observations, float* actions,
     if (net->is_continuous) {
         _gaussian_mean(net->decoder->output, actions, net->num_agents, net->num_actions);
     } else {
-        multidiscrete(net->multidiscrete, net->decoder->output, actions, 0, mask);
+        multidiscrete(net->multidiscrete, net->decoder->output, actions, hard, mask);
     }
 }
 
@@ -1053,7 +1053,7 @@ int main(int argc, char** argv) {
                     }
                     fwd = obs_f;
                 }
-                forward_puffernet(net, fwd, actions, masks, terminals);
+                forward_puffernet(net, fwd, actions, masks, terminals, 0);
 #endif
             }
             puf_step(&env);

@@ -10,6 +10,7 @@
 #define FOUL_REFEREE_ENABLED 1
 #define PENALTY_REFEREE_ENABLED 0
 
+#define NUM_STADIUMS 1
 #define NUM_LEFT 3
 #define NUM_RIGHT 3
 #define LEFT_GOALIE_ENABLED true
@@ -42,7 +43,7 @@ struct Log {
 
 struct Env {
     Agent agents[NUM_AGENTS];
-    Stadium stadium;
+    Stadiums stadium;
     Rcss2dActions rcss_actions;
     unsigned int rng;
     int num_agents;
@@ -60,36 +61,37 @@ struct Env {
 
 typedef Env RcssFull;
 
-PUF_FN void compute_observations_and_action_mask(Stadium *stadium, Agent *agents, int num_agents,
+RCSS_FN void compute_observations_and_action_mask(Stadiums *stadiums, int stadium_index, Agent *agents, int num_agents,
     int current_tick, int end_time) {
+    (void)current_tick;
     for (int a = 0; a < num_agents; a++) {
         float *obs = agents[a].observations;
         int obs_idx = 0;
-        pack_stadium_time_obs(stadium, end_time, obs, &obs_idx);
-        pack_observations_common(stadium, a, obs, &obs_idx);
-        compute_action_mask(stadium, a, agents[a].action_mask);
+        pack_stadium_time_obs(stadiums, stadium_index, end_time, obs, &obs_idx);
+        pack_observations_common(stadiums, stadium_index, a, obs, &obs_idx);
+        compute_action_mask(stadiums, stadium_index, a, agents[a].action_mask);
     }
 }
 
 void puf_reset(RcssFull* env) {
     memset(&env->episode_stats, 0, sizeof(CommonEpisodeStats));
-    stadium_reset(&env->stadium);
+    stadium_reset(&env->stadium, 0);
     
     // Side kickoff_side = LEFT;
-    // if (brand(&env->stadium.seed, 0.5f))
+    // if (brand(&env->stadium.seed[0], 0.5f))
     //     kickoff_side = RIGHT;
 
-    setup_field_full_match(&env->stadium, env->num_agents);
+    setup_field_full_match(&env->stadium, 0, env->num_agents);
 
-    compute_observations_and_action_mask(&env->stadium, env->agents, env->num_agents,
+    compute_observations_and_action_mask(&env->stadium, 0, env->agents, env->num_agents,
         env->episode_stats.tick, env->task.end_time);
 }
 
 void end_episode(Env* env) {
-    add_common_agents_logs(&env->stadium, &env->episode_stats,
+    add_common_agents_logs(&env->stadium, 0, &env->episode_stats,
         &env->episode_settings, &env->log.common_log);
     env->log.success_rate += env->task.success_rate;
-    float result = episode_success(&env->stadium, &env->episode_settings);
+    float result = episode_success(&env->stadium, 0, &env->episode_settings);
     float rate = env->success_update_rate;
     env->task.success_rate = (1.0f - rate) * env->task.success_rate + rate * result;
     env->log.n += 1;
@@ -99,19 +101,19 @@ void end_episode(Env* env) {
 void puf_step(RcssFull* env) {
     increment_ticks(&env->episode_stats, env->num_agents);
     if (env->bot_eval) {
-        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents, NUM_LEFT, 0);
-        apply_actions_for_bots(&env->stadium, &env->rcss_actions, BOT_CHASE_AND_SHOOT,
+        apply_actions_for_agents(&env->stadium, 0, &env->rcss_actions, env->agents, NUM_LEFT, 0);
+        apply_actions_for_bots(&env->stadium, 0, &env->rcss_actions, BOT_CHASE_AND_SHOOT,
             NUM_LEFT, 0, env->bot_difficulty);
     } else {
-        apply_actions_for_agents(&env->stadium, &env->rcss_actions, env->agents,
+        apply_actions_for_agents(&env->stadium, 0, &env->rcss_actions, env->agents,
             env->num_agents, 0);
     }
 
-    Stadium previous = env->stadium;
-    stadium_step(&env->stadium, &env->rcss_actions);
+    Stadiums previous = env->stadium;
+    stadiums_step(&env->stadium, &env->rcss_actions, 0, NUM_STADIUMS);
 
     AgentReward outcome = calculate_rewards_and_terminals(
-        &env->episode_settings, &env->task, &previous, &env->stadium,
+        &env->episode_settings, &env->task, &previous, &env->stadium, 0,
         &env->episode_stats, env->num_agents, 0);
     for (int a = 0; a < env->num_agents; a++) {
         env->agents[a].rewards[0] = outcome.reward[a];
@@ -122,13 +124,13 @@ void puf_step(RcssFull* env) {
     if (outcome.terminal) {
         end_episode(env);
     } else {
-        compute_observations_and_action_mask(&env->stadium, env->agents,
+        compute_observations_and_action_mask(&env->stadium, 0, env->agents,
             env->num_agents, env->episode_stats.tick, env->task.end_time);
     }
 }
 
 void puf_render(RcssFull* env) {
-    common_render(&env->stadium, env->agents, env->num_agents, 0,
+    common_render(&env->stadium, 0, env->agents, env->num_agents, 0,
         OBS_SIZE, NUM_ATNS, &env->episode_stats, 
         &env->episode_settings, &env->log.common_log, 
         NULL, env->log.n, NULL);
@@ -173,9 +175,9 @@ void puf_init(Env* env, Dict* kwargs) {
         env->agents[NUM_LEFT + i].action_mask = NULL;
     }
 
-    memset(&env->stadium, 0, sizeof(Stadium));
+    memset(&env->stadium, 0, sizeof(Stadiums));
     memset(&env->rcss_actions, 0, sizeof(Rcss2dActions));
-    stadium_init(&env->stadium, env->rng, 
+    stadium_init(&env->stadium, 0, env->rng, 
         NUM_LEFT, NUM_RIGHT, 
         LEFT_GOALIE_ENABLED, RIGHT_GOALIE_ENABLED);
     configure_stadium_paths(&env->stadium);
