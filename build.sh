@@ -257,6 +257,10 @@ if [ "$(uname -m)" = "x86_64" ]; then
 else
     SIMD_FLAGS=()
 fi
+NVCC_SIMD=()
+for f in "${SIMD_FLAGS[@]}"; do
+    NVCC_SIMD+=(-Xcompiler="$f")
+done
 if [ -n "$DEBUG" ] || [ "$MODE" = "local" ]; then
     CLANG_OPT=(-g -O0 "${CLANG_WARN[@]}" "${SANITIZE_FLAGS[@]}" "${SIMD_FLAGS[@]}")
     NVCC_OPT="-O0 -g -G"
@@ -493,6 +497,25 @@ ENV_COMPILE_FLAGS=(-DENV_HEADER=\"$ENV_HEADER\")
 
 MODE=${MODE:-native}
 
+RCSS_ENV_OBJECT=""
+if [ "$USE_GPU_ENV" = "0" ] && { [ "$ENV" = "rcssemptynet" ] || [ "$ENV" = "rcssfull" ]; }; then
+    RCSS_ENV_OBJECT="build/${ENV}_env.o"
+    RCSS_C_OPT=(-O2)
+    if [ -n "$DEBUG" ]; then
+        RCSS_C_OPT=(-g -O0)
+    fi
+    echo "Compiling $RCSS_ENV_OBJECT with $CC..."
+    $CC "${RCSS_C_OPT[@]}" "${CLANG_WARN[@]}" -Wno-unused-function "${SIMD_FLAGS[@]}" \
+        "${OMP_FLAGS[@]}" \
+        -I. -Isrc -I$SRC_DIR -Ivendor \
+        "${INCLUDES[@]}" \
+        -DPLATFORM_DESKTOP \
+        "${ENV_COMPILE_FLAGS[@]}" \
+        "${EXTRA_CFLAGS[@]}" \
+        -c ocean/rcsscommon/rcss_env_api.c \
+        -o "$RCSS_ENV_OBJECT"
+fi
+
 # Brace-init narrowing (host -Wno-narrowing + nvcc #2361) and unreachable
 # code in env headers (clang -Wunreachable-code, nvcc #111/#128).
 NVCC_NARROW=(
@@ -540,12 +563,14 @@ if [ "$MODE" = "native" ]; then
 	    -DPUFFERLIB_BUILD_MAIN \
 	    -Xcompiler=-DPLATFORM_DESKTOP \
 	    -Xcompiler=-fopenmp \
+	    "${NVCC_SIMD[@]}" \
 	    "${NVCC_NARROW[@]}" \
 	    "${EXTRA_CFLAGS[@]}" \
 	    $PRECISION \
 	    src/pufferl.cu \
         $EXTRA_SRC \
         $OSRS_RENDER_OBJECT \
+        $RCSS_ENV_OBJECT \
         "${LINK_ARCHIVES[@]}" \
         -L$CUDA_HOME/lib64 $NCCL_LFLAG \
         "${EXTRA_LDFLAGS[@]}" \
@@ -565,11 +590,13 @@ elif [ "$MODE" = "profile" ]; then
         -DENV_NAME=$ENV \
 	    -DPUFFER_ENV_NAME=\"$ENV\" \
         -Xcompiler=-DPLATFORM_DESKTOP \
+	    "${NVCC_SIMD[@]}" \
 	    "${NVCC_NARROW[@]}" \
 	    "${EXTRA_CFLAGS[@]}" \
         $PRECISION \
         -Xcompiler=-fopenmp \
         tests/profile_kernels.cu \
+        $RCSS_ENV_OBJECT \
         "$RAYLIB_A" \
         -L$CUDA_HOME/lib64 \
         -lnccl -lnvidia-ml -lcublas -lcusolver -lcurand \

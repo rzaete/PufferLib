@@ -5,6 +5,28 @@
 #define NUM_AGENTS 22
 #endif
 
+#ifndef PUF_STEPS_PER_SEC
+#define PUF_STEPS_PER_SEC 60
+#endif
+
+#ifndef NUM_ATNS
+#define NUM_ATNS 3
+#endif
+
+#ifndef ACT_SIZES
+#define ACT_SIZES {5, 21, 37}
+#endif
+
+#ifndef OBS_AUXILIARY_STRIDE
+#define OBS_AUXILIARY_STRIDE 1
+#define OBS_PLAYMODE_STRIDE 2
+#define OBS_BALL_STRIDE 4
+#define OBS_SELF_STAMINA 3
+#define OBS_PLAYER_STRIDE 9
+#define OBS_COMMON_STRIDE (OBS_AUXILIARY_STRIDE + OBS_PLAYMODE_STRIDE + OBS_BALL_STRIDE \
+    + OBS_SELF_STAMINA + NUM_PLAYERS * OBS_PLAYER_STRIDE)
+#endif
+
 #define NUM_TASKS 3
 
 typedef enum {

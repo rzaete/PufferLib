@@ -1177,10 +1177,14 @@ static void* vec_thread_main(void* arg) {
             memset(&vec->rewards[agent_start], 0, apb * sizeof(float));
             memset(&vec->terminals[agent_start], 0, apb * sizeof(float));
             clock_gettime(CLOCK_MONOTONIC, &t0);
-            #pragma omp parallel for schedule(static) num_threads(vec->num_workers)
-            for (int i = env_start; i < env_start + env_count; i++) {
-                puf_step(&envs[i]);
-            }
+            #ifdef MY_VEC_STEP
+                my_vec_step(envs, env_start, env_count, vec->num_workers);
+            #else
+                #pragma omp parallel for schedule(static) num_threads(vec->num_workers)
+                for (int i = env_start; i < env_start + env_count; i++) {
+                    puf_step(&envs[i]);
+                }
+            #endif
             clock_gettime(CLOCK_MONOTONIC, &t1);
             my_accum[PROF_ENV] += (t1.tv_sec - t0.tv_sec) * 1000.0f
                 + (t1.tv_nsec - t0.tv_nsec) / 1e6f;
@@ -1204,10 +1208,14 @@ static void env_restart(PuffeRL* p) {
     if (PUF_BACKEND == PUF_GPU) {
         puf_reset(vec->envs);
     } else {
-        #pragma omp parallel for schedule(static) num_threads(vec->num_workers)
-        for (int i = 0; i < vec->size; i++) {
-            puf_reset(&vec->envs[i]);
-        }
+        #ifdef MY_VEC_RESET
+            my_vec_reset(vec->envs, vec->size, vec->num_workers);
+        #else
+            #pragma omp parallel for schedule(static) num_threads(vec->num_workers)
+            for (int i = 0; i < vec->size; i++) {
+                puf_reset(&vec->envs[i]);
+            }
+        #endif
         cpu_upload(p, 0, vec->total_agents, p->default_stream);
     }
     for (int b = 0; b < p->num_policies; b++) {

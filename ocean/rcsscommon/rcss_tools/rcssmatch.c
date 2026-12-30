@@ -12,6 +12,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifndef NUM_STADIUMS
+#define NUM_STADIUMS 1
+#endif
+
 #include "rl_utils/action_utils.h"
 #include "rl_utils/field_setup.h"
 #include "rl_utils/obs_utils.h"
@@ -26,8 +30,13 @@
 #include "rl_utils/checkpoint_utils.h"
 
 typedef struct {
-    Stadiums* stadiums;
-    Rcss2dActions* commands;
+    Stadiums stadiums;
+    Rcss2dActionTile* action_tiles_buf;
+    Stadiums initial;
+    Rcss2dActions* tape_actions;
+    int tile_count;
+    int record;
+    int steps_done;
     float* observations;
     float* actions;
     float* terminals;
@@ -44,8 +53,8 @@ typedef struct MatchPool MatchPool;
 
 typedef struct {
     MatchPool* pool;
-    int offset;
-    int count;
+    int tile_offset;
+    int tile_count;
     int done_count;
     int wins;
     int losses;
@@ -56,7 +65,6 @@ struct MatchPool {
     Match* match;
     PufferNet** left;
     PufferNet** right;
-    RcssTape* tape;
     int live;
     int nthreads;
     int stop;
@@ -66,30 +74,52 @@ struct MatchPool {
     MatchSlice* slices;
 };
 
+static int tile_lanes(int tile_index) {
+    int start = tile_index * NUM_STADIUM_PER_TILE;
+    if (start >= NUM_STADIUMS) {
+        return 0;
+    }
+    int lanes = NUM_STADIUMS - start;
+    return lanes > NUM_STADIUM_PER_TILE ? NUM_STADIUM_PER_TILE : lanes;
+}
+
 static void pack_players(Match* match, int s) {
+    int t = s / NUM_STADIUM_PER_TILE;
+    int lane = s % NUM_STADIUM_PER_TILE;
+    StadiumTile* tile = &match->stadiums.stadium_tiles[t];
     size_t obs_base = (size_t)s * NUM_PLAYERS * OBS_SIZE;
     size_t mask_base = (size_t)s * NUM_PLAYERS * (size_t)match->act_n;
     for (int player = 0; player < NUM_PLAYERS; player++) {
         int idx = 0;
         float* obs = match->observations + obs_base + (size_t)player * OBS_SIZE;
-        pack_stadium_time_obs(match->stadiums, s, MATCH_END, obs, &idx);
-        pack_observations_common(match->stadiums, s, player, obs, &idx);
-        compute_action_mask(match->stadiums, s, player,
+        pack_stadium_time_obs(tile, lane, MATCH_END, obs, &idx);
+        pack_observations_common(tile, lane, player, obs, &idx);
+        compute_action_mask(tile, lane, player,
             match->masks + mask_base + (size_t)player * (size_t)match->act_n);
     }
 }
 
 static void kickoff_stadium(Match* match, int s) {
-    stadium_reset(match->stadiums, s);
-    setup_field_full_match(match->stadiums, s, NUM_PLAYERS);
+    int t = s / NUM_STADIUM_PER_TILE;
+    int lane = s % NUM_STADIUM_PER_TILE;
+    StadiumTile* tile = &match->stadiums.stadium_tiles[t];
+    reset_stadium_in_tile(tile, lane);
+    setup_field_full_match(tile, lane, NUM_PLAYERS);
     pack_players(match, s);
 }
 
-static void open_match(Match* match, unsigned int seed_base, int act_n) {
+static void open_match(Match* match, unsigned int seed_base, int act_n, int record) {
     memset(match, 0, sizeof(*match));
     match->act_n = act_n;
-    match->stadiums = calloc(1, sizeof(Stadiums));
-    match->commands = calloc(1, sizeof(Rcss2dActions));
+    match->record = record;
+    match->tile_count = (NUM_STADIUMS + NUM_STADIUM_PER_TILE - 1) / NUM_STADIUM_PER_TILE;
+    size_t stadium_bytes = (size_t)match->tile_count * sizeof(StadiumTile);
+    size_t action_steps = record ? (size_t)MATCH_END : 1u;
+    size_t action_bytes = action_steps * (size_t)match->tile_count * sizeof(Rcss2dActionTile);
+
+    match->stadiums.tile_count = match->tile_count;
+    match->stadiums.stadium_tiles = rcss_aligned_alloc(64, stadium_bytes);
+    match->action_tiles_buf = rcss_aligned_alloc(64, action_bytes);
     match->observations = calloc((size_t)NUM_STADIUMS * NUM_PLAYERS * OBS_SIZE,
         sizeof(float));
     match->actions = calloc((size_t)NUM_STADIUMS * NUM_PLAYERS * NUM_ATNS,
@@ -97,21 +127,48 @@ static void open_match(Match* match, unsigned int seed_base, int act_n) {
     match->terminals = calloc((size_t)NUM_STADIUMS * NUM_PLAYERS, sizeof(float));
     match->masks = calloc((size_t)NUM_STADIUMS * NUM_PLAYERS * (size_t)act_n, 1);
     match->finished = calloc((size_t)NUM_STADIUMS, 1);
-    assert(match->stadiums && match->commands && match->observations
-        && match->actions && match->terminals && match->masks
-        && match->finished);
+    assert(match->stadiums.stadium_tiles && match->action_tiles_buf
+        && match->observations && match->actions && match->terminals
+        && match->masks && match->finished);
+    memset(match->stadiums.stadium_tiles, 0, stadium_bytes);
+    memset(match->action_tiles_buf, 0, action_bytes);
     memset(match->masks, 1,
         (size_t)NUM_STADIUMS * NUM_PLAYERS * (size_t)act_n);
+
+    if (record) {
+        match->initial.tile_count = match->tile_count;
+        match->initial.stadium_tiles = rcss_aligned_alloc(64, stadium_bytes);
+        match->tape_actions = calloc((size_t)MATCH_END, sizeof(Rcss2dActions));
+        assert(match->initial.stadium_tiles && match->tape_actions);
+        for (int step = 0; step < MATCH_END; step++) {
+            match->tape_actions[step].tile_count = match->tile_count;
+            match->tape_actions[step].action_tiles =
+                match->action_tiles_buf + (size_t)step * (size_t)match->tile_count;
+        }
+    }
+
+    int total_slots = match->tile_count * NUM_STADIUM_PER_TILE;
+    u32* seeds = malloc((size_t)total_slots * sizeof(u32));
+    assert(seeds);
+    for (int i = 0; i < total_slots; i++) {
+        seeds[i] = (u32)(seed_base + (unsigned int)i);
+    }
+    init_stadiums(&match->stadiums, seeds, NUM_LEFT, NUM_RIGHT, true, true);
+    reset_stadiums(&match->stadiums);
+    free(seeds);
     for (int s = 0; s < NUM_STADIUMS; s++) {
-        stadium_init(match->stadiums, s, (u64)(seed_base + (unsigned int)s),
-            NUM_LEFT, NUM_RIGHT, true, true);
         kickoff_stadium(match, s);
+    }
+    if (record) {
+        memcpy(match->initial.stadium_tiles, match->stadiums.stadium_tiles, stadium_bytes);
     }
 }
 
 static void close_match(Match* match) {
-    free(match->stadiums);
-    free(match->commands);
+    rcss_aligned_free(match->stadiums.stadium_tiles);
+    rcss_aligned_free(match->action_tiles_buf);
+    rcss_aligned_free(match->initial.stadium_tiles);
+    free(match->tape_actions);
     free(match->observations);
     free(match->actions);
     free(match->terminals);
@@ -120,96 +177,111 @@ static void close_match(Match* match) {
     memset(match, 0, sizeof(*match));
 }
 
-static void apply_side(Match* match, int s, int offset, int count) {
+static void apply_side(Match* match, StadiumTile* tile, int lane,
+    Rcss2dActionTile* action_tile, int s, int offset, int count) {
     size_t act_base = (size_t)s * NUM_PLAYERS * NUM_ATNS;
     for (int i = 0; i < count; i++) {
         int player = offset + i;
-        apply_actions_for_player(match->stadiums, s, match->commands, player,
+        apply_actions_for_player(tile, lane, action_tile, player,
             match->actions + act_base + (size_t)player * NUM_ATNS);
     }
 }
 
-static void compute_slice(MatchPool* pool, const MatchSlice* slice) {
+static Rcss2dActionTile* current_action_tile(Match* match, int t) {
+    if (match->record) {
+        assert(match->steps_done < MATCH_END);
+        return match->action_tiles_buf
+            + (size_t)match->steps_done * (size_t)match->tile_count + (size_t)t;
+    }
+    return match->action_tiles_buf + (size_t)t;
+}
+
+static void process_slice(MatchPool* pool, MatchSlice* slice) {
     Match* match = pool->match;
     PufferNet** left = pool->left;
     PufferNet** right = pool->right;
-    int end = slice->offset + slice->count;
+    int end_tile = slice->tile_offset + slice->tile_count;
 
-    for (int s = slice->offset; s < end; s++) {
-        if (!pool->live && match->finished[s]) {
-            continue;
-        }
-        float* obs_s = match->observations + (size_t)s * NUM_PLAYERS * OBS_SIZE;
-        float* act_s = match->actions + (size_t)s * NUM_PLAYERS * NUM_ATNS;
-        unsigned char* mask_s = match->masks
-            + (size_t)s * NUM_PLAYERS * (size_t)match->act_n;
-        float* term_s = match->terminals + (size_t)s * NUM_PLAYERS;
+    for (int t = slice->tile_offset; t < end_tile; t++) {
+        StadiumTile* tile = &match->stadiums.stadium_tiles[t];
+        Rcss2dActionTile* action_tile = current_action_tile(match, t);
+        memset(action_tile, 0, sizeof(Rcss2dActionTile));
+        int lanes = tile_lanes(t);
+        int base_s = t * NUM_STADIUM_PER_TILE;
 
-        if (left) {
-            forward_puffernet(left[s], obs_s, act_s, mask_s, term_s, 1);
-        }
-        if (right) {
-            forward_puffernet(right[s],
-                obs_s + (size_t)NUM_LEFT * OBS_SIZE,
-                act_s + (size_t)NUM_LEFT * NUM_ATNS,
-                mask_s + (size_t)NUM_LEFT * (size_t)match->act_n,
-                term_s + NUM_LEFT, 1);
-        }
-        if (left) {
-            apply_side(match, s, 0, NUM_LEFT);
-        }
-        if (right) {
-            apply_side(match, s, NUM_LEFT, NUM_RIGHT);
-        }
-        if (!left || !right) {
-            int offset = 0;
-            int count = 0;
+        for (int lane = 0; lane < lanes; lane++) {
+            int s = base_s + lane;
+            if (!pool->live && match->finished[s]) {
+                continue;
+            }
+            float* obs_s = match->observations + (size_t)s * NUM_PLAYERS * OBS_SIZE;
+            float* act_s = match->actions + (size_t)s * NUM_PLAYERS * NUM_ATNS;
+            unsigned char* mask_s = match->masks
+                + (size_t)s * NUM_PLAYERS * (size_t)match->act_n;
+            float* term_s = match->terminals + (size_t)s * NUM_PLAYERS;
+
             if (left) {
-                count = NUM_LEFT;
+                forward_puffernet(left[s], obs_s, act_s, mask_s, term_s, 1);
             }
-            if (right && !left) {
-                offset = NUM_LEFT;
-                count = NUM_RIGHT;
+            if (right) {
+                forward_puffernet(right[s],
+                    obs_s + (size_t)NUM_LEFT * OBS_SIZE,
+                    act_s + (size_t)NUM_LEFT * NUM_ATNS,
+                    mask_s + (size_t)NUM_LEFT * (size_t)match->act_n,
+                    term_s + NUM_LEFT, 1);
             }
-            apply_actions_for_bots(match->stadiums, s, match->commands,
-                BOT_CHASE_AND_SHOOT, count, offset, 1.0f);
-        }
-    }
-}
-
-static void step_slice(MatchPool* pool, MatchSlice* slice) {
-    Match* match = pool->match;
-    stadiums_step(match->stadiums, match->commands, slice->offset, slice->count);
-
-    int end = slice->offset + slice->count;
-    for (int s = slice->offset; s < end; s++) {
-        if (!pool->live && match->finished[s]) {
-            continue;
-        }
-        float* term_s = match->terminals + (size_t)s * NUM_PLAYERS;
-        int done = match->stadiums->time[s] >= MATCH_END;
-        for (int player = 0; player < NUM_PLAYERS; player++) {
-            term_s[player] = (float)done;
-        }
-        if (!done) {
-            pack_players(match, s);
-            continue;
+            if (left) {
+                apply_side(match, tile, lane, action_tile, s, 0, NUM_LEFT);
+            }
+            if (right) {
+                apply_side(match, tile, lane, action_tile, s, NUM_LEFT, NUM_RIGHT);
+            }
+            if (!left || !right) {
+                int offset = 0;
+                int count = 0;
+                if (left) {
+                    count = NUM_LEFT;
+                }
+                if (right && !left) {
+                    offset = NUM_LEFT;
+                    count = NUM_RIGHT;
+                }
+                apply_actions_for_bots(tile, lane, action_tile,
+                    BOT_CHASE_AND_SHOOT, count, offset, 1.0f);
+            }
         }
 
-        int diff = match->stadiums->team_left_points[s]
-            - match->stadiums->team_right_points[s];
-        if (diff > 0) {
-            slice->wins += 1;
-        } else if (diff < 0) {
-            slice->losses += 1;
-        } else {
-            slice->draws += 1;
-        }
-        if (pool->live) {
-            kickoff_stadium(match, s);
-        } else {
-            match->finished[s] = 1;
-            slice->done_count += 1;
+        step_stadium_tile(tile, action_tile);
+
+        for (int lane = 0; lane < lanes; lane++) {
+            int s = base_s + lane;
+            if (!pool->live && match->finished[s]) {
+                continue;
+            }
+            float* term_s = match->terminals + (size_t)s * NUM_PLAYERS;
+            int done = tile->time[lane] >= MATCH_END;
+            for (int player = 0; player < NUM_PLAYERS; player++) {
+                term_s[player] = (float)done;
+            }
+            if (!done) {
+                pack_players(match, s);
+                continue;
+            }
+
+            int diff = tile->team_left_points[lane] - tile->team_right_points[lane];
+            if (diff > 0) {
+                slice->wins += 1;
+            } else if (diff < 0) {
+                slice->losses += 1;
+            } else {
+                slice->draws += 1;
+            }
+            if (pool->live) {
+                kickoff_stadium(match, s);
+            } else {
+                match->finished[s] = 1;
+                slice->done_count += 1;
+            }
         }
     }
 }
@@ -222,44 +294,42 @@ static void* pool_worker(void* arg) {
         if (pool->stop) {
             break;
         }
-        compute_slice(pool, slice);
-        step_slice(pool, slice);
+        process_slice(pool, slice);
         pthread_barrier_wait(&pool->end_barrier);
     }
     return NULL;
 }
 
 static void open_pool(MatchPool* pool, Match* match, PufferNet** left,
-    PufferNet** right, RcssTape* tape, int live) {
+    PufferNet** right, int live) {
     memset(pool, 0, sizeof(*pool));
     pool->match = match;
     pool->left = left;
     pool->right = right;
-    pool->tape = tape;
     pool->live = live;
 
     int nthreads = (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (nthreads < 1) {
         nthreads = 1;
     }
-    if (nthreads > NUM_STADIUMS) {
-        nthreads = NUM_STADIUMS;
+    if (nthreads > match->tile_count) {
+        nthreads = match->tile_count;
     }
     pool->nthreads = nthreads;
 
     pool->slices = calloc((size_t)nthreads, sizeof(MatchSlice));
     assert(pool->slices);
-    int base = NUM_STADIUMS / nthreads;
-    int extra = NUM_STADIUMS % nthreads;
+    int base = match->tile_count / nthreads;
+    int extra = match->tile_count % nthreads;
     int offset = 0;
     for (int i = 0; i < nthreads; i++) {
         int count = base + (i < extra ? 1 : 0);
         pool->slices[i].pool = pool;
-        pool->slices[i].offset = offset;
-        pool->slices[i].count = count;
+        pool->slices[i].tile_offset = offset;
+        pool->slices[i].tile_count = count;
         offset += count;
     }
-    assert(offset == NUM_STADIUMS);
+    assert(offset == match->tile_count);
 
     if (nthreads > 1) {
         assert(pthread_barrier_init(&pool->start_barrier, NULL,
@@ -277,23 +347,14 @@ static void open_pool(MatchPool* pool, Match* match, PufferNet** left,
 
 static void step_pool(MatchPool* pool) {
     Match* match = pool->match;
-    if (pool->tape) {
-        tape_open(pool->tape, match->stadiums);
-    }
-    memset(match->commands, 0, sizeof(Rcss2dActions));
-
     if (pool->nthreads == 1) {
-        compute_slice(pool, &pool->slices[0]);
-        step_slice(pool, &pool->slices[0]);
+        process_slice(pool, &pool->slices[0]);
     } else {
         pthread_barrier_wait(&pool->start_barrier);
-        compute_slice(pool, &pool->slices[0]);
-        step_slice(pool, &pool->slices[0]);
+        process_slice(pool, &pool->slices[0]);
         pthread_barrier_wait(&pool->end_barrier);
     }
-    if (pool->tape) {
-        tape_push(pool->tape, match->commands);
-    }
+    match->steps_done += 1;
 
     int done_count = 0;
     int wins = 0;
@@ -337,15 +398,19 @@ static void render_match(Match* match) {
     Rectangle field = {
         0, 0, (float)GetScreenWidth(), (float)GetScreenHeight()
     };
-    draw_rcss(match->stadiums, 0, field);
+    draw_rcss(&match->stadiums.stadium_tiles[0], 0, field);
     EndDrawing();
 }
 
-static void save_tape(const RcssTape* tape) {
+static void save_tape(const Match* match) {
+    RcssTape tape;
+    tape_init(&tape, match->initial, match->stadiums, match->tape_actions,
+        match->steps_done);
     char path[64];
     snprintf(path, sizeof path, "rcssmatch_%ug_%us.bin",
-        (unsigned)NUM_STADIUMS, (unsigned)tape->max_n_steps);
-    tape_save(path, tape);
+        (unsigned)(match->tile_count * NUM_STADIUM_PER_TILE),
+        (unsigned)match->steps_done);
+    tape_save(path, &tape);
     printf("%s\n", path);
     fflush(stdout);
 }
@@ -430,10 +495,8 @@ int main(int argc, char** argv) {
     Match match;
     MatchPool pool;
     if (!live) {
-        open_match(&match, 1, act_n);
-        RcssTape tape = {0};
-        RcssTape* rec = record ? &tape : NULL;
-        open_pool(&pool, &match, left, right, rec, 0);
+        open_match(&match, 1, act_n, record);
+        open_pool(&pool, &match, left, right, 0);
         while (match.done_count < NUM_STADIUMS) {
             step_pool(&pool);
         }
@@ -448,11 +511,7 @@ int main(int argc, char** argv) {
             100.0 * match.draws / NUM_STADIUMS);
         fflush(stdout);
         if (record) {
-            tape_close(&tape, match.stadiums);
-            save_tape(&tape);
-            free(tape.initial);
-            free(tape.final);
-            free(tape.actions);
+            save_tape(&match);
         }
         close_match(&match);
         close_team_stadiums(left);
@@ -462,8 +521,8 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    open_match(&match, 0, act_n);
-    open_pool(&pool, &match, left, right, NULL, 1);
+    open_match(&match, 1, act_n, 0);
+    open_pool(&pool, &match, left, right, 1);
     render_match(&match);
 
     double sim_dt = 1.0 / MATCH_HZ;

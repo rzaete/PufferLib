@@ -29,7 +29,7 @@ static void curriculum_set_task_probabilities(Curriculum *curriculum) {
     }
 }
 
-static int sample_task(Curriculum *curriculum, u64 *seed) {
+static int sample_task(Curriculum *curriculum, u32 *seed) {
     float u = drand(seed, 0.0f, 1.0f);
     float cumulative = 0.0f;
     for (int i = 0; i < NUM_TASKS; i++) {

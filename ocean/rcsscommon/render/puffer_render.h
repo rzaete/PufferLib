@@ -43,14 +43,14 @@ static Table inspect_hold_col(Table t) {
     return t;
 }
 
-static void inspect_fill_agent_header(TableRow *head, const Stadiums *stadiums, int stadium_index, int num_agents,
+static void inspect_fill_agent_header(TableRow *head, const StadiumTile *stadium_tile, int stadium_index, int num_agents,
     int agent_to_player_index_offset) {
     table_row_init(head, "agent", RCSS_SCORE_FG, num_agents);
     for (int a = 0; a < num_agents; a++) {
         int player_index = a + agent_to_player_index_offset;
         int p = STADIUM_PLAYER_INDEX(stadium_index, player_index);
         snprintf(head->cells[a].text, sizeof(head->cells[a].text), "%d", a);
-        head->cells[a].color = rcss_side_color(stadiums->players.side[p]);
+        head->cells[a].color = rcss_side_color(stadium_tile->players_side[p]);
     }
 }
 
@@ -74,9 +74,9 @@ static void inspect_fill_agent_floats(TableRow *rows, int *n, int max, const cha
 
 static Table inspect_fill_agents(float **obs, float **act, float **rew, float **term, int *policy, 
     unsigned char **action_mask, int num_agents, TableRow *header, TableRow *rows, int max_rows, 
-    const Stadiums *stadiums, int stadium_index, int agent_to_player_index_offset, int obs_size, int num_atns) {
+    const StadiumTile *stadium_tile, int stadium_index, int agent_to_player_index_offset, int obs_size, int num_atns) {
     
-    inspect_fill_agent_header(header, stadiums, stadium_index, num_agents, agent_to_player_index_offset);
+    inspect_fill_agent_header(header, stadium_tile, stadium_index, num_agents, agent_to_player_index_offset);
     int n = 0;
     if (n < max_rows) {
         table_row_init(&rows[n], "act_str", RCSS_SCORE_FG, num_agents);
@@ -103,9 +103,9 @@ static Table inspect_fill_agents(float **obs, float **act, float **rew, float **
     return inspect_hold_col(inspect_table(header, rows, n, num_agents));
 }
 
-static Table inspect_fill_stats(const Stadiums *stadiums, int stadium_index, const CommonEpisodeStats *episode_stats, int num_agents,
+static Table inspect_fill_stats(const StadiumTile *stadium_tile, int stadium_index, const CommonEpisodeStats *episode_stats, int num_agents,
     int agent_to_player_index_offset, TableRow *header, TableRow *rows, int max_rows) {
-    inspect_fill_agent_header(header, stadiums, stadium_index, num_agents, agent_to_player_index_offset);
+    inspect_fill_agent_header(header, stadium_tile, stadium_index, num_agents, agent_to_player_index_offset);
     int n = 0;
     if (n < max_rows) {
         table_row_floats(&rows[n], "agents_return", RCSS_SCORE_FG, "%.4f",
@@ -131,7 +131,7 @@ static int inspect_width(const InfoPanel *panel, const InfoSection *sections, in
 }
 
 static void inspect_fill_agents_section(InfoSection *sec, Agent *agents, int num_agents,
-    const Stadiums *stadiums, int stadium_index, int agent_to_player_index_offset, int obs_size, int num_atns) {
+    const StadiumTile *stadium_tile, int stadium_index, int agent_to_player_index_offset, int obs_size, int num_atns) {
     static TableRow header;
     static TableRow rows[INSPECT_AGENT_ROWS];
     float *obs[NUM_AGENTS];
@@ -150,16 +150,16 @@ static void inspect_fill_agents_section(InfoSection *sec, Agent *agents, int num
     }
     Table table = inspect_fill_agents(obs, act, rew, term, policy, action_mask, num_agents,
         &header, rows, INSPECT_AGENT_ROWS,
-        stadiums, stadium_index, agent_to_player_index_offset, obs_size, num_atns);
+        stadium_tile, stadium_index, agent_to_player_index_offset, obs_size, num_atns);
     info_section(sec, "agents", RCSS_LEFT);
     info_table(sec, &table);
 }
 
-static void inspect_fill_episode_stats_section(InfoSection *sec, const Stadiums *stadiums, int stadium_index,
+static void inspect_fill_episode_stats_section(InfoSection *sec, const StadiumTile *stadium_tile, int stadium_index,
     const CommonEpisodeStats *episode_stats, int num_agents, int agent_to_player_index_offset) {
     static TableRow header;
     static TableRow rows[INSPECT_STAT_ROWS];
-    Table stats = inspect_fill_stats(stadiums, stadium_index, episode_stats, num_agents, agent_to_player_index_offset,
+    Table stats = inspect_fill_stats(stadium_tile, stadium_index, episode_stats, num_agents, agent_to_player_index_offset,
         &header, rows, INSPECT_STAT_ROWS);
     info_section(sec, "episode_stats", RCSS_LEFT);
     info_table(sec, &stats);
